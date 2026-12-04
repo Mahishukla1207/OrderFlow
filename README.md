@@ -237,7 +237,7 @@ Both `OrderService.placeOrder(OrderRequest)` and `OrderService.cancelOrder(Long)
 - During order placement, if any requested product is missing, inactive, or has insufficient inventory, a domain exception is thrown (`ProductNotFoundException`, `InactiveProductException`, or `InsufficientStockException`).
 - During order cancellation, if the order is missing (`OrderNotFoundException`), is not in `PENDING` status (`InvalidOrderStatusException`), or any referenced product cannot be loaded (`ProductNotFoundException`), the active transaction immediately marks for rollback.
 - Any stock deductions, stock restorations, or entity updates executed prior to the failure within that transaction are fully rolled back by the MySQL database engine.
-- No partial orders, orphaned line items, or inconsistent stock levels are ever persisted.
+- Transactional rollback prevents partial order and inventory updates when a failure occurs within the managed transaction.
 
 ### 2. Pessimistic Locking & Deadlock Reduction
 
