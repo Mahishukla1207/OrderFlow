@@ -13,6 +13,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,5 +71,39 @@ class OrderRepositoryTest {
         assertTrue(fetched.isPresent());
         assertEquals(savedOrder.getId(), fetched.get().getId());
         assertEquals(OrderStatus.PENDING, fetched.get().getStatus());
+    }
+
+    @Test
+    void shouldFindOrdersByStatusWithPaginationAndFetchItems() {
+        Product product = productRepository.save(
+                new Product(null, "Monitor", "4K Display", new BigDecimal("300.00"), 10, true)
+        );
+
+        Order pending1 = new Order(new BigDecimal("300.00"), OrderStatus.PENDING, LocalDateTime.now().minusHours(2));
+        pending1.addOrderItem(new OrderItem(product, 1, new BigDecimal("300.00"), new BigDecimal("300.00")));
+        orderRepository.save(pending1);
+
+        Order pending2 = new Order(new BigDecimal("600.00"), OrderStatus.PENDING, LocalDateTime.now().minusHours(1));
+        pending2.addOrderItem(new OrderItem(product, 2, new BigDecimal("300.00"), new BigDecimal("600.00")));
+        orderRepository.save(pending2);
+
+        Order cancelled = new Order(new BigDecimal("300.00"), OrderStatus.CANCELLED, LocalDateTime.now());
+        cancelled.addOrderItem(new OrderItem(product, 1, new BigDecimal("300.00"), new BigDecimal("300.00")));
+        orderRepository.save(cancelled);
+
+        Page<Order> page = orderRepository.findByStatus(
+                OrderStatus.PENDING,
+                PageRequest.of(0, 1, Sort.by(Sort.Direction.DESC, "createdAt"))
+        );
+
+        assertEquals(1, page.getContent().size());
+        assertEquals(pending2.getId(), page.getContent().get(0).getId());
+        assertTrue(page.getTotalElements() >= 2);
+
+        List<Order> loadedWithItems = orderRepository.findAllByIdInWithItems(
+                List.of(pending1.getId(), pending2.getId())
+        );
+        assertEquals(2, loadedWithItems.size());
+        assertTrue(loadedWithItems.stream().allMatch(o -> !o.getOrderItems().isEmpty()));
     }
 }

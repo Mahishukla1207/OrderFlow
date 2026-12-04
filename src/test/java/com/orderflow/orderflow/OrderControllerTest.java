@@ -3,6 +3,7 @@ package com.orderflow.orderflow.controller;
 import com.orderflow.orderflow.dto.OrderItemResponse;
 import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
+import com.orderflow.orderflow.dto.PagedResponse;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
 import com.orderflow.orderflow.exception.InvalidOrderStatusException;
@@ -15,14 +16,20 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -361,5 +368,87 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.messages[0]").value("Order ID must be a positive number"));
 
         verify(orderService).cancelOrder(-1L);
+    }
+
+    @Test
+    void getOrders_shouldReturnPaginatedOrdersWithDefaultPageableWhenNoParamsProvided() throws Exception {
+        // Arrange
+        OrderItemResponse itemResponse = new OrderItemResponse(
+                1L, 10L, "Gaming Keyboard", 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")
+        );
+        OrderResponse orderResponse = new OrderResponse(
+                100L, new BigDecimal("2400.00"), OrderStatus.PENDING, LocalDateTime.now(), List.of(itemResponse)
+        );
+        PagedResponse<OrderResponse> pagedResponse = new PagedResponse<>(
+                List.of(orderResponse), 0, 10, 1L, 1, true, true
+        );
+
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        when(orderService.getOrders(isNull(), pageableCaptor.capture())).thenReturn(pagedResponse);
+
+        // Act & Assert
+        mockMvc.perform(get("/api/v1/orders"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(100))
+                .andExpect(jsonPath("$.content[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(10))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
+
+        Pageable capturedPageable = pageableCaptor.getValue();
+        assertEquals(0, capturedPageable.getPageNumber());
+        assertEquals(10, capturedPageable.getPageSize());
+        assertEquals(Sort.by(Sort.Direction.DESC, "createdAt"), capturedPageable.getSort());
+    }
+
+    @Test
+    void getOrders_shouldPassStatusAndPaginationParamsToService() throws Exception {
+        // Arrange
+        OrderResponse orderResponse = new OrderResponse(
+                101L, new BigDecimal("500.00"), OrderStatus.PENDING, LocalDateTime.now(), List.of()
+        );
+        PagedResponse<OrderResponse> pagedResponse = new PagedResponse<>(
+                List.of(orderResponse), 1, 5, 8L, 2, false, true
+        );
+
+        Pageable expectedPageable = PageRequest.of(1, 5, Sort.by(Sort.Direction.ASC, "totalAmount"));
+        when(orderService.getOrders(eq(OrderStatus.PENDING), eq(expectedPageable))).thenReturn(pagedResponse);
+
+        // Act & Assert
+        mockMvc.perform(get("/api/v1/orders")
+                        .param("status", "PENDING")
+                        .param("page", "1")
+                        .param("size", "5")
+                        .param("sort", "totalAmount,asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].id").value(101))
+                .andExpect(jsonPath("$.content[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.page").value(1))
+                .andExpect(jsonPath("$.size").value(5))
+                .andExpect(jsonPath("$.totalElements").value(8))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.first").value(false))
+                .andExpect(jsonPath("$.last").value(true));
+
+        verify(orderService).getOrders(eq(OrderStatus.PENDING), eq(expectedPageable));
+    }
+
+    @Test
+    void getOrders_shouldReturnBadRequestWhenStatusIsInvalid() throws Exception {
+        // Act & Assert
+        mockMvc.perform(get("/api/v1/orders")
+                        .param("status", "INVALID_STATUS"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.messages").isArray());
+
+        verify(orderService, never()).getOrders(any(), any());
     }
 }

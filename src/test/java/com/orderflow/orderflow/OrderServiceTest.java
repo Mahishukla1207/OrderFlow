@@ -3,6 +3,7 @@ package com.orderflow.orderflow;
 import com.orderflow.orderflow.dto.OrderItemRequest;
 import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
+import com.orderflow.orderflow.dto.PagedResponse;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
 import com.orderflow.orderflow.exception.InvalidOrderStatusException;
@@ -22,11 +23,18 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -35,7 +43,6 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import org.mockito.InOrder;
 
 @ExtendWith(MockitoExtension.class)
 class OrderServiceTest {
@@ -460,5 +467,99 @@ class OrderServiceTest {
         assertThrows(ProductNotFoundException.class, () -> orderService.cancelOrder(50L));
         assertEquals(OrderStatus.PENDING, order.getStatus());
         verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void getOrders_shouldReturnAllOrdersWithPaginationWhenStatusIsNull() {
+        // Arrange
+        Product product = new Product(1L, "Keyboard", "Mechanical", new BigDecimal("100.00"), 10, true);
+        Order order1 = new Order(new BigDecimal("200.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order1.setId(2L);
+        order1.addOrderItem(new OrderItem(product, 2, new BigDecimal("100.00"), new BigDecimal("200.00")));
+
+        Order order2 = new Order(new BigDecimal("100.00"), OrderStatus.CANCELLED, LocalDateTime.now().minusHours(1));
+        order2.setId(1L);
+        order2.addOrderItem(new OrderItem(product, 1, new BigDecimal("100.00"), new BigDecimal("100.00")));
+
+        Pageable pageable = PageRequest.of(0, 2, Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<Order> orderPage = new PageImpl<>(List.of(order1, order2), pageable, 5);
+
+        when(orderRepository.findAll(pageable)).thenReturn(orderPage);
+        when(orderRepository.findAllByIdInWithItems(List.of(2L, 1L))).thenReturn(List.of(order2, order1));
+
+        // Act
+        PagedResponse<OrderResponse> result = orderService.getOrders(null, pageable);
+
+        // Assert - Preserves original page sort order (order1 id=2, then order2 id=1)
+        assertNotNull(result);
+        assertEquals(2, result.getContent().size());
+        assertEquals(2L, result.getContent().get(0).getId());
+        assertEquals(1L, result.getContent().get(1).getId());
+        assertEquals(0, result.getPage());
+        assertEquals(2, result.getSize());
+        assertEquals(5, result.getTotalElements());
+        assertEquals(3, result.getTotalPages());
+        assertTrue(result.isFirst());
+        assertFalse(result.isLast());
+
+        verify(orderRepository).findAll(pageable);
+        verify(orderRepository, never()).findByStatus(any(), any(Pageable.class));
+        verify(orderRepository).findAllByIdInWithItems(List.of(2L, 1L));
+    }
+
+    @Test
+    void getOrders_shouldFilterByStatusWhenStatusIsProvided() {
+        // Arrange
+        Product product = new Product(1L, "Mouse", "Wireless", new BigDecimal("50.00"), 10, true);
+        Order pendingOrder = new Order(new BigDecimal("50.00"), OrderStatus.PENDING, LocalDateTime.now());
+        pendingOrder.setId(10L);
+        pendingOrder.addOrderItem(new OrderItem(product, 1, new BigDecimal("50.00"), new BigDecimal("50.00")));
+
+        Pageable pageable = PageRequest.of(0, 10);
+        Page<Order> orderPage = new PageImpl<>(List.of(pendingOrder), pageable, 1);
+
+        when(orderRepository.findByStatus(OrderStatus.PENDING, pageable)).thenReturn(orderPage);
+        when(orderRepository.findAllByIdInWithItems(List.of(10L))).thenReturn(List.of(pendingOrder));
+
+        // Act
+        PagedResponse<OrderResponse> result = orderService.getOrders(OrderStatus.PENDING, pageable);
+
+        // Assert
+        assertNotNull(result);
+        assertEquals(1, result.getContent().size());
+        assertEquals(OrderStatus.PENDING, result.getContent().get(0).getStatus());
+        assertEquals(1, result.getTotalElements());
+        assertTrue(result.isFirst());
+        assertTrue(result.isLast());
+
+        verify(orderRepository).findByStatus(OrderStatus.PENDING, pageable);
+        verify(orderRepository, never()).findAll(any(Pageable.class));
+        verify(orderRepository).findAllByIdInWithItems(List.of(10L));
+    }
+
+    @Test
+    void getOrders_shouldReturnEmptyPagedResponseWithoutFetchingItemsWhenPageIsEmpty() {
+        // Arrange
+        Pageable pageable = PageRequest.of(2, 10);
+        Page<Order> emptyPage = new PageImpl<>(List.of(), pageable, 0);
+        when(orderRepository.findAll(pageable)).thenReturn(emptyPage);
+
+        // Act
+        PagedResponse<OrderResponse> result = orderService.getOrders(null, pageable);
+
+        // Assert
+        assertNotNull(result);
+        assertTrue(result.getContent().isEmpty());
+        assertEquals(2, result.getPage());
+        assertEquals(10, result.getSize());
+        assertEquals(0, result.getTotalElements());
+        verify(orderRepository, never()).findAllByIdInWithItems(any());
+    }
+
+    @Test
+    void getOrders_shouldThrowIllegalArgumentExceptionWhenPageableIsNull() {
+        assertThrows(IllegalArgumentException.class, () -> orderService.getOrders(null, null));
+        verify(orderRepository, never()).findAll(any(Pageable.class));
+        verify(orderRepository, never()).findByStatus(any(), any(Pageable.class));
     }
 }

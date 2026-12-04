@@ -4,6 +4,7 @@ import com.orderflow.orderflow.dto.OrderItemRequest;
 import com.orderflow.orderflow.dto.OrderItemResponse;
 import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
+import com.orderflow.orderflow.dto.PagedResponse;
 import com.orderflow.orderflow.model.OrderStatus;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validation;
@@ -16,6 +17,9 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -102,5 +106,24 @@ class OrderDtoTest {
         assertEquals(1, orderResponse.getItems().get(0).getQuantity());
         assertEquals(new BigDecimal("89.99"), orderResponse.getItems().get(0).getUnitPrice());
         assertEquals(new BigDecimal("89.99"), orderResponse.getItems().get(0).getSubtotal());
+    }
+
+    @Test
+    void pagedResponse_shouldMapContentAndPaginationMetadataFromPage() {
+        OrderResponse orderResponse = new OrderResponse(
+                10L, new BigDecimal("89.99"), OrderStatus.PENDING, LocalDateTime.now(), List.of()
+        );
+        Page<OrderResponse> page = new PageImpl<>(List.of(orderResponse), PageRequest.of(1, 5), 12);
+
+        PagedResponse<OrderResponse> pagedResponse = PagedResponse.from(page);
+
+        assertEquals(1, pagedResponse.getContent().size());
+        assertEquals(10L, pagedResponse.getContent().get(0).getId());
+        assertEquals(1, pagedResponse.getPage());
+        assertEquals(5, pagedResponse.getSize());
+        assertEquals(12, pagedResponse.getTotalElements());
+        assertEquals(3, pagedResponse.getTotalPages());
+        assertFalse(pagedResponse.isFirst());
+        assertFalse(pagedResponse.isLast());
     }
 }

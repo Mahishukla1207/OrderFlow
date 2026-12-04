@@ -11,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -100,5 +101,21 @@ class GlobalExceptionHandlerTest {
         assertEquals(400, response.getBody().getStatus());
         assertEquals("Invalid Order Status", response.getBody().getError());
         assertEquals("Order with ID 101 cannot be cancelled because it is in CANCELLED status", response.getBody().getMessages().get(0));
+    }
+
+    @Test
+    void handleMethodArgumentTypeMismatchException_shouldReturn400() {
+        MethodArgumentTypeMismatchException ex = new MethodArgumentTypeMismatchException(
+                "INVALID", com.orderflow.orderflow.model.OrderStatus.class, "status", null,
+                new IllegalArgumentException("No enum constant")
+        );
+
+        ResponseEntity<ErrorResponse> response = exceptionHandler.handleMethodArgumentTypeMismatchException(ex);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertEquals(400, response.getBody().getStatus());
+        assertEquals("Bad Request", response.getBody().getError());
+        assertEquals("Invalid value 'INVALID' for parameter 'status'", response.getBody().getMessages().get(0));
     }
 }

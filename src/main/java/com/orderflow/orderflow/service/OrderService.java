@@ -4,6 +4,7 @@ import com.orderflow.orderflow.dto.OrderItemRequest;
 import com.orderflow.orderflow.dto.OrderItemResponse;
 import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
+import com.orderflow.orderflow.dto.PagedResponse;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
 import com.orderflow.orderflow.exception.InvalidOrderStatusException;
@@ -23,8 +24,13 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -98,6 +104,36 @@ public class OrderService {
             return Optional.empty();
         }
         return orderRepository.findByIdWithItems(id).map(this::mapToOrderResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<OrderResponse> getOrders(OrderStatus status, Pageable pageable) {
+        if (pageable == null) {
+            throw new IllegalArgumentException("Pageable must not be null");
+        }
+
+        Page<Order> orderPage = (status != null)
+                ? orderRepository.findByStatus(status, pageable)
+                : orderRepository.findAll(pageable);
+
+        if (orderPage.isEmpty()) {
+            return PagedResponse.from(orderPage.map(this::mapToOrderResponse));
+        }
+
+        List<Long> orderIds = orderPage.getContent().stream()
+                .map(Order::getId)
+                .filter(Objects::nonNull)
+                .toList();
+
+        Map<Long, Order> ordersById = orderIds.isEmpty()
+                ? Map.of()
+                : orderRepository.findAllByIdInWithItems(orderIds).stream()
+                        .collect(Collectors.toMap(Order::getId, Function.identity(), (first, second) -> first));
+
+        Page<OrderResponse> responsePage = orderPage.map(order ->
+                mapToOrderResponse(ordersById.getOrDefault(order.getId(), order)));
+
+        return PagedResponse.from(responsePage);
     }
 
     @Transactional

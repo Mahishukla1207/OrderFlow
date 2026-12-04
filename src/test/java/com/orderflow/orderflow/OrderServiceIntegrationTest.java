@@ -3,6 +3,7 @@ package com.orderflow.orderflow;
 import com.orderflow.orderflow.dto.OrderItemRequest;
 import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
+import com.orderflow.orderflow.dto.PagedResponse;
 import com.orderflow.orderflow.exception.InsufficientStockException;
 import com.orderflow.orderflow.exception.InvalidOrderStatusException;
 import com.orderflow.orderflow.exception.OrderNotFoundException;
@@ -25,8 +26,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -329,5 +333,43 @@ class OrderServiceIntegrationTest {
 
         // Verify order status is CANCELLED
         assertEquals(OrderStatus.CANCELLED, orderRepository.findById(orderToCancelId).orElseThrow().getStatus());
+    }
+
+    @Test
+    void shouldListOrdersWithPaginationAndOptionalStatusFilter() {
+        // Arrange
+        Product product = productRepository.save(
+                new Product(null, "USB Microphone", "Studio condenser", new BigDecimal("80.00"), 20, true)
+        );
+
+        OrderResponse pending1 = orderService.placeOrder(new OrderRequest(List.of(new OrderItemRequest(product.getId(), 1))));
+        OrderResponse pending2 = orderService.placeOrder(new OrderRequest(List.of(new OrderItemRequest(product.getId(), 2))));
+        OrderResponse toCancel = orderService.placeOrder(new OrderRequest(List.of(new OrderItemRequest(product.getId(), 1))));
+        orderService.cancelOrder(toCancel.getId());
+
+        // Act 1: All orders paginated (size 2)
+        PagedResponse<OrderResponse> allPage = orderService.getOrders(
+                null, PageRequest.of(0, 2, Sort.by(Sort.Direction.ASC, "id"))
+        );
+
+        // Assert 1
+        assertEquals(2, allPage.getContent().size());
+        assertEquals(pending1.getId(), allPage.getContent().get(0).getId());
+        assertEquals(pending2.getId(), allPage.getContent().get(1).getId());
+        assertEquals(3, allPage.getTotalElements());
+        assertEquals(2, allPage.getTotalPages());
+        assertTrue(allPage.isFirst());
+        assertFalse(allPage.isLast());
+        assertEquals("USB Microphone", allPage.getContent().get(0).getItems().get(0).getProductName());
+
+        // Act 2: Filtered by CANCELLED status
+        PagedResponse<OrderResponse> cancelledPage = orderService.getOrders(
+                OrderStatus.CANCELLED, PageRequest.of(0, 10)
+        );
+
+        // Assert 2
+        assertEquals(1, cancelledPage.getContent().size());
+        assertEquals(toCancel.getId(), cancelledPage.getContent().get(0).getId());
+        assertEquals(OrderStatus.CANCELLED, cancelledPage.getContent().get(0).getStatus());
     }
 }
