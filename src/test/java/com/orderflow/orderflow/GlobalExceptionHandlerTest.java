@@ -4,6 +4,8 @@ import com.orderflow.orderflow.dto.ErrorResponse;
 import com.orderflow.orderflow.exception.GlobalExceptionHandler;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
+import com.orderflow.orderflow.exception.InvalidOrderStatusException;
+import com.orderflow.orderflow.exception.OrderNotFoundException;
 import com.orderflow.orderflow.exception.ProductNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,5 +74,31 @@ class GlobalExceptionHandlerTest {
         assertEquals(400, response.getBody().getStatus());
         assertEquals("Bad Request", response.getBody().getError());
         assertEquals("Invalid parameter", response.getBody().getMessages().get(0));
+    }
+
+    @Test
+    void handleOrderNotFoundException_shouldReturn404() {
+        OrderNotFoundException ex = new OrderNotFoundException(101L);
+
+        ResponseEntity<ErrorResponse> response = exceptionHandler.handleOrderNotFoundException(ex);
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertEquals(404, response.getBody().getStatus());
+        assertEquals("Order Not Found", response.getBody().getError());
+        assertEquals("Order not found with ID: 101", response.getBody().getMessages().get(0));
+    }
+
+    @Test
+    void handleInvalidOrderStatusException_shouldReturn400() {
+        InvalidOrderStatusException ex = new InvalidOrderStatusException("Order with ID 101 cannot be cancelled because it is in CANCELLED status");
+
+        ResponseEntity<ErrorResponse> response = exceptionHandler.handleInvalidOrderStatusException(ex);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertEquals(400, response.getBody().getStatus());
+        assertEquals("Invalid Order Status", response.getBody().getError());
+        assertEquals("Order with ID 101 cannot be cancelled because it is in CANCELLED status", response.getBody().getMessages().get(0));
     }
 }

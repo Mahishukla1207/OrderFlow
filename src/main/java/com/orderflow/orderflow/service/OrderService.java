@@ -6,6 +6,8 @@ import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
+import com.orderflow.orderflow.exception.InvalidOrderStatusException;
+import com.orderflow.orderflow.exception.OrderNotFoundException;
 import com.orderflow.orderflow.exception.ProductNotFoundException;
 import com.orderflow.orderflow.model.Order;
 import com.orderflow.orderflow.model.OrderItem;
@@ -17,8 +19,10 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.springframework.stereotype.Service;
@@ -94,6 +98,60 @@ public class OrderService {
             return Optional.empty();
         }
         return orderRepository.findByIdWithItems(id).map(this::mapToOrderResponse);
+    }
+
+    @Transactional
+    public OrderResponse cancelOrder(Long id) {
+        if (id == null || id <= 0) {
+            throw new IllegalArgumentException("Order ID must be a positive number");
+        }
+
+        // 1. Acquire dedicated pessimistic write lock on the Order row
+        Order order = orderRepository.findByIdWithPessimisticLock(id)
+                .orElseThrow(() -> new OrderNotFoundException(id));
+
+        // 2. Validate that order status is PENDING
+        if (order.getStatus() != OrderStatus.PENDING) {
+            throw new InvalidOrderStatusException(
+                    "Order with ID " + id + " cannot be cancelled because it is in " + order.getStatus() + " status"
+            );
+        }
+
+        // 3. Retrieve items safely after acquiring the Order lock to avoid lazy-loading issues
+        Order orderWithItems = orderRepository.findByIdWithItems(id).orElse(order);
+
+        // 4. Aggregate quantities per product ID to restore
+        Map<Long, Integer> productQuantities = new HashMap<>();
+        if (orderWithItems.getOrderItems() != null) {
+            for (OrderItem item : orderWithItems.getOrderItems()) {
+                if (item.getProduct() != null && item.getProduct().getId() != null) {
+                    Long productId = item.getProduct().getId();
+                    int qty = item.getQuantity() != null ? item.getQuantity() : 0;
+                    productQuantities.merge(productId, qty, Integer::sum);
+                }
+            }
+        }
+
+        // 5. Acquire pessimistic write lock on products in ascending product ID order and restore stock
+        List<Long> sortedProductIds = productQuantities.keySet().stream()
+                .sorted()
+                .toList();
+
+        for (Long productId : sortedProductIds) {
+            Product product = productRepository.findByIdWithPessimisticLock(productId)
+                    .orElseThrow(() -> new ProductNotFoundException(productId));
+
+            int quantityToRestore = productQuantities.get(productId);
+            int currentStock = product.getStockQuantity() != null ? product.getStockQuantity() : 0;
+            product.setStockQuantity(currentStock + quantityToRestore);
+            productRepository.save(product);
+        }
+
+        // 6. Update order status to CANCELLED only after stock restoration succeeds
+        order.setStatus(OrderStatus.CANCELLED);
+        Order savedOrder = orderRepository.save(order);
+
+        return mapToOrderResponse(savedOrder);
     }
 
     private void validateOrderRequest(OrderRequest request) {

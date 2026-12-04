@@ -58,4 +58,15 @@ class OrderRepositoryTest {
         assertFalse(confirmedOrders.isEmpty());
         assertTrue(confirmedOrders.stream().anyMatch(o -> o.getId().equals(savedOrder.getId())));
     }
+
+    @Test
+    void shouldFindOrderByIdWithPessimisticLock() {
+        Order order = new Order(new BigDecimal("150.00"), OrderStatus.PENDING, LocalDateTime.now());
+        Order savedOrder = orderRepository.save(order);
+
+        Optional<Order> fetched = orderRepository.findByIdWithPessimisticLock(savedOrder.getId());
+        assertTrue(fetched.isPresent());
+        assertEquals(savedOrder.getId(), fetched.get().getId());
+        assertEquals(OrderStatus.PENDING, fetched.get().getStatus());
+    }
 }

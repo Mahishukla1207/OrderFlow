@@ -5,6 +5,8 @@ import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
+import com.orderflow.orderflow.exception.InvalidOrderStatusException;
+import com.orderflow.orderflow.exception.OrderNotFoundException;
 import com.orderflow.orderflow.exception.ProductNotFoundException;
 import com.orderflow.orderflow.model.OrderStatus;
 import com.orderflow.orderflow.service.OrderService;
@@ -288,5 +290,76 @@ class OrderControllerTest {
                 .andExpect(status().isNotFound());
 
         verify(orderService).getOrderById(999L);
+    }
+
+    @Test
+    void cancelOrder_shouldReturnOkWhenOrderIsPending() throws Exception {
+        // Arrange
+        OrderItemResponse itemResponse = new OrderItemResponse(
+                1L, 10L, "Gaming Keyboard", 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")
+        );
+        OrderResponse orderResponse = new OrderResponse(
+                100L, new BigDecimal("2400.00"), OrderStatus.CANCELLED, LocalDateTime.now(), List.of(itemResponse)
+        );
+
+        when(orderService.cancelOrder(100L)).thenReturn(orderResponse);
+
+        // Act & Assert
+        mockMvc.perform(post("/api/v1/orders/100/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(100))
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.totalAmount").value(2400.00))
+                .andExpect(jsonPath("$.items").isArray())
+                .andExpect(jsonPath("$.items[0].productName").value("Gaming Keyboard"));
+
+        verify(orderService).cancelOrder(100L);
+    }
+
+    @Test
+    void cancelOrder_shouldReturnNotFoundWhenOrderDoesNotExist() throws Exception {
+        // Arrange
+        when(orderService.cancelOrder(999L)).thenThrow(new OrderNotFoundException(999L));
+
+        // Act & Assert
+        mockMvc.perform(post("/api/v1/orders/999/cancel"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Order Not Found"))
+                .andExpect(jsonPath("$.messages[0]").value("Order not found with ID: 999"));
+
+        verify(orderService).cancelOrder(999L);
+    }
+
+    @Test
+    void cancelOrder_shouldReturnBadRequestWhenOrderIsNotPending() throws Exception {
+        // Arrange
+        when(orderService.cancelOrder(100L))
+                .thenThrow(new InvalidOrderStatusException("Order with ID 100 cannot be cancelled because it is in CANCELLED status"));
+
+        // Act & Assert
+        mockMvc.perform(post("/api/v1/orders/100/cancel"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Invalid Order Status"))
+                .andExpect(jsonPath("$.messages[0]").value("Order with ID 100 cannot be cancelled because it is in CANCELLED status"));
+
+        verify(orderService).cancelOrder(100L);
+    }
+
+    @Test
+    void cancelOrder_shouldReturnBadRequestWhenIdIsInvalid() throws Exception {
+        // Arrange
+        when(orderService.cancelOrder(-1L))
+                .thenThrow(new IllegalArgumentException("Order ID must be a positive number"));
+
+        // Act & Assert
+        mockMvc.perform(post("/api/v1/orders/-1/cancel"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.messages[0]").value("Order ID must be a positive number"));
+
+        verify(orderService).cancelOrder(-1L);
     }
 }

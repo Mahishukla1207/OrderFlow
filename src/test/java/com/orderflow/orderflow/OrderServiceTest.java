@@ -5,6 +5,8 @@ import com.orderflow.orderflow.dto.OrderRequest;
 import com.orderflow.orderflow.dto.OrderResponse;
 import com.orderflow.orderflow.exception.InactiveProductException;
 import com.orderflow.orderflow.exception.InsufficientStockException;
+import com.orderflow.orderflow.exception.InvalidOrderStatusException;
+import com.orderflow.orderflow.exception.OrderNotFoundException;
 import com.orderflow.orderflow.exception.ProductNotFoundException;
 import com.orderflow.orderflow.model.Order;
 import com.orderflow.orderflow.model.OrderItem;
@@ -294,5 +296,169 @@ class OrderServiceTest {
 
         // Assert
         assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void cancelOrder_shouldCancelPendingOrderAndRestoreProductStock() {
+        // Arrange
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 5, true);
+        Order order = new Order(new BigDecimal("2400.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order.setId(10L);
+        order.addOrderItem(new OrderItem(product, 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")));
+
+        when(orderRepository.findByIdWithPessimisticLock(10L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(10L)).thenReturn(Optional.of(order));
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        // Act
+        OrderResponse response = orderService.cancelOrder(10L);
+
+        // Assert
+        assertNotNull(response);
+        assertEquals(10L, response.getId());
+        assertEquals(OrderStatus.CANCELLED, response.getStatus());
+        assertEquals(7, product.getStockQuantity()); // 5 + 2 = 7
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+
+        verify(orderRepository).findByIdWithPessimisticLock(10L);
+        verify(productRepository).findByIdWithPessimisticLock(1L);
+        verify(productRepository).save(product);
+        verify(orderRepository).save(order);
+    }
+
+    @Test
+    void cancelOrder_shouldRestoreStockInAscendingProductIdOrder() {
+        // Arrange
+        Product p50 = new Product(50L, "Monitor", "4K", new BigDecimal("400.00"), 10, true);
+        Product p10 = new Product(10L, "Mouse", "Gaming", new BigDecimal("50.00"), 20, true);
+
+        Order order = new Order(new BigDecimal("900.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order.setId(20L);
+        // Add item with ID 50 first, then ID 10
+        order.addOrderItem(new OrderItem(p50, 2, new BigDecimal("400.00"), new BigDecimal("800.00")));
+        order.addOrderItem(new OrderItem(p10, 2, new BigDecimal("50.00"), new BigDecimal("100.00")));
+
+        when(orderRepository.findByIdWithPessimisticLock(20L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(20L)).thenReturn(Optional.of(order));
+        when(productRepository.findByIdWithPessimisticLock(10L)).thenReturn(Optional.of(p10));
+        when(productRepository.findByIdWithPessimisticLock(50L)).thenReturn(Optional.of(p50));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        // Act
+        OrderResponse response = orderService.cancelOrder(20L);
+
+        // Assert
+        assertEquals(OrderStatus.CANCELLED, response.getStatus());
+        assertEquals(12, p50.getStockQuantity());
+        assertEquals(22, p10.getStockQuantity());
+
+        // Verify product locks were acquired in ascending order (10L before 50L)
+        InOrder inOrder = inOrder(productRepository);
+        inOrder.verify(productRepository).findByIdWithPessimisticLock(10L);
+        inOrder.verify(productRepository).findByIdWithPessimisticLock(50L);
+    }
+
+    @Test
+    void cancelOrder_shouldAggregateQuantityWhenOrderContainsDuplicateProductItems() {
+        // Arrange: defensive check for multiple items referencing the same product
+        Product product = new Product(1L, "Keyboard", "Mechanical", new BigDecimal("100.00"), 10, true);
+        Order order = new Order(new BigDecimal("500.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order.setId(30L);
+        order.addOrderItem(new OrderItem(product, 2, new BigDecimal("100.00"), new BigDecimal("200.00")));
+        order.addOrderItem(new OrderItem(product, 3, new BigDecimal("100.00"), new BigDecimal("300.00")));
+
+        when(orderRepository.findByIdWithPessimisticLock(30L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(30L)).thenReturn(Optional.of(order));
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        // Act
+        OrderResponse response = orderService.cancelOrder(30L);
+
+        // Assert
+        assertEquals(OrderStatus.CANCELLED, response.getStatus());
+        assertEquals(15, product.getStockQuantity()); // 10 + 2 + 3 = 15
+        verify(productRepository).save(product);
+    }
+
+    @Test
+    void cancelOrder_shouldThrowOrderNotFoundExceptionWhenOrderDoesNotExist() {
+        // Arrange
+        when(orderRepository.findByIdWithPessimisticLock(999L)).thenReturn(Optional.empty());
+
+        // Act & Assert
+        assertThrows(OrderNotFoundException.class, () -> orderService.cancelOrder(999L));
+        verify(productRepository, never()).findByIdWithPessimisticLock(any());
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void cancelOrder_shouldThrowInvalidOrderStatusExceptionWhenOrderIsAlreadyCancelled() {
+        // Arrange
+        Order order = new Order(new BigDecimal("100.00"), OrderStatus.CANCELLED, LocalDateTime.now());
+        order.setId(40L);
+        when(orderRepository.findByIdWithPessimisticLock(40L)).thenReturn(Optional.of(order));
+
+        // Act & Assert
+        InvalidOrderStatusException ex = assertThrows(InvalidOrderStatusException.class, () -> orderService.cancelOrder(40L));
+        assertTrue(ex.getMessage().contains("CANCELLED"));
+        verify(productRepository, never()).findByIdWithPessimisticLock(any());
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void cancelOrder_shouldThrowInvalidOrderStatusExceptionWhenOrderIsConfirmed() {
+        // Arrange
+        Order order = new Order(new BigDecimal("100.00"), OrderStatus.CONFIRMED, LocalDateTime.now());
+        order.setId(41L);
+        when(orderRepository.findByIdWithPessimisticLock(41L)).thenReturn(Optional.of(order));
+
+        // Act & Assert
+        InvalidOrderStatusException ex = assertThrows(InvalidOrderStatusException.class, () -> orderService.cancelOrder(41L));
+        assertTrue(ex.getMessage().contains("CONFIRMED"));
+        verify(productRepository, never()).findByIdWithPessimisticLock(any());
+    }
+
+    @Test
+    void cancelOrder_shouldThrowInvalidOrderStatusExceptionWhenOrderIsCompleted() {
+        // Arrange
+        Order order = new Order(new BigDecimal("100.00"), OrderStatus.COMPLETED, LocalDateTime.now());
+        order.setId(42L);
+        when(orderRepository.findByIdWithPessimisticLock(42L)).thenReturn(Optional.of(order));
+
+        // Act & Assert
+        InvalidOrderStatusException ex = assertThrows(InvalidOrderStatusException.class, () -> orderService.cancelOrder(42L));
+        assertTrue(ex.getMessage().contains("COMPLETED"));
+        verify(productRepository, never()).findByIdWithPessimisticLock(any());
+    }
+
+    @Test
+    void cancelOrder_shouldThrowIllegalArgumentExceptionWhenIdIsInvalid() {
+        assertThrows(IllegalArgumentException.class, () -> orderService.cancelOrder(null));
+        assertThrows(IllegalArgumentException.class, () -> orderService.cancelOrder(0L));
+        assertThrows(IllegalArgumentException.class, () -> orderService.cancelOrder(-5L));
+        verify(orderRepository, never()).findByIdWithPessimisticLock(any());
+    }
+
+    @Test
+    void cancelOrder_shouldThrowProductNotFoundExceptionWhenReferencedProductMissing() {
+        // Arrange
+        Product product = new Product(1L, "Missing Product", "Desc", new BigDecimal("100.00"), 5, true);
+        Order order = new Order(new BigDecimal("100.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order.setId(50L);
+        order.addOrderItem(new OrderItem(product, 1, new BigDecimal("100.00"), new BigDecimal("100.00")));
+
+        when(orderRepository.findByIdWithPessimisticLock(50L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(50L)).thenReturn(Optional.of(order));
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.empty());
+
+        // Act & Assert
+        assertThrows(ProductNotFoundException.class, () -> orderService.cancelOrder(50L));
+        assertEquals(OrderStatus.PENDING, order.getStatus());
+        verify(orderRepository, never()).save(any());
     }
 }
