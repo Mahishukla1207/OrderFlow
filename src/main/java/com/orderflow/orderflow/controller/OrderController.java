@@ -23,10 +23,10 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/orders")
 public class OrderController {
 
-    private final OrderService orderService;
+    private final OrderService orderService; //final - ensures that the service reference cannot be reassigned after the controller is constructed
 
     public OrderController(OrderService orderService) {
-        this.orderService = orderService;
+        this.orderService = orderService; //this is the constructor based dependency injection
     }
 
     @PostMapping
