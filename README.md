@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/Spring%20Data%20JPA-Hibernate-blue" alt="Spring Data JPA"/>
   <img src="https://img.shields.io/badge/MySQL-8.4%20LTS-00758F?logo=mysql" alt="MySQL 8.4 LTS"/>
   <img src="https://img.shields.io/badge/Maven-Build%20Tool-C71A36?logo=apachemaven" alt="Maven"/>
-  <img src="https://img.shields.io/badge/Tests-85%20Tests%20Passing-brightgreen" alt="85 Tests Passing"/>
+  <img src="https://img.shields.io/badge/Tests-116%20Tests%20Passing-brightgreen" alt="116 Tests Passing"/>
   <img src="https://img.shields.io/badge/Status-In%20Development-blue" alt="In Development"/>
 </p>
 
@@ -30,7 +30,7 @@
   - [3. Stock Validation & Inventory Integrity](#3-stock-validation--inventory-integrity)
   - [4. Entity Relationships & Lifecycle Cascades](#4-entity-relationships--lifecycle-cascades)
   - [5. Historical Price Preservation](#5-historical-price-preservation)
-  - [6. Order Lifecycle & Cancellation Workflow](#6-order-lifecycle--cancellation-workflow)
+  - [6. Order Status Lifecycle, Transitions & Cancellation](#6-order-status-lifecycle-transitions--cancellation)
 - [Database Configuration & Security](#database-configuration--security)
   - [Configuration & Environment Variables](#configuration--environment-variables)
   - [Test Database Isolation](#test-database-isolation)
@@ -42,7 +42,7 @@
   - [Order Management Endpoints](#order-management-endpoints)
   - [Request & Response Examples](#request--response-examples)
 - [Automated Testing & Verification](#automated-testing--verification)
-  - [Test Suite Breakdown (Latest Reported Result: 85 Passing Tests)](#test-suite-breakdown-latest-reported-result-85-passing-tests)
+  - [Test Suite Breakdown (Latest Verified Result: 116 Passing Tests)](#test-suite-breakdown-latest-verified-result-116-passing-tests)
   - [Testing Methodologies](#testing-methodologies)
 - [Project Structure](#project-structure)
 - [Setup & Running the Application](#setup--running-the-application)
@@ -60,19 +60,19 @@
 
 ## Project Overview
 
-**OrderFlow** is an e-commerce order management backend system engineered with **Java 21**, **Spring Boot 4.1.2**, and **MySQL 8.4 LTS**. It delivers operational backend foundations for online commerce, focusing on data consistency, inventory integrity, and concurrent order placement and cancellation.
+**OrderFlow** is an e-commerce order management backend system engineered with **Java 21**, **Spring Boot 4.1.2**, and **MySQL 8.4 LTS**. It delivers operational backend foundations for online commerce, focusing on data consistency, inventory integrity, and concurrent order lifecycle management.
 
 The application addresses two critical domain areas:
 1. **Product Management**: Complete product lifecycle administration (creation, retrieval, updates, and deletion), inventory tracking, and active/inactive status toggling.
-2. **Order Management**: Transactional multi-product checkout, order retrieval, and `PENDING` order cancellation with atomic stock restoration, row-level pessimistic concurrency control, deadlock mitigation, and immutable `BigDecimal` pricing math.
+2. **Order Management**: Transactional multi-product checkout, paginated and status-filtered order listing, single-order retrieval, and explicit order status lifecycle management (`PENDING → CONFIRMED`, `CONFIRMED → COMPLETED`, and `PENDING → CANCELLED` with atomic stock restoration), protected by row-level pessimistic locking, deadlock mitigation, and immutable `BigDecimal` pricing math.
 
 Key engineering highlights include:
 - **Strict Layered Architecture**: Comprehensive separation of concerns across controllers, business services, repositories, domain entities, and data transfer objects (DTOs).
-- **ACID Transaction Guarantees**: Transactional order placement and cancellation using Spring's `@Transactional`, ensuring atomic inventory deductions, stock restorations, and automatic rollbacks on validation or status failures.
-- **Pessimistic Concurrency Control (`SELECT ... FOR UPDATE`)**: Row-level write locking protects both `Order` and `Product` records against overselling and duplicate cancellation/restoration races under concurrency.
+- **ACID Transaction Guarantees**: Transactional order placement, confirmation, completion, and cancellation using Spring's `@Transactional`, ensuring atomic inventory updates, state transitions, and automatic rollbacks on validation or status failures.
+- **Pessimistic Concurrency Control (`SELECT ... FOR UPDATE`)**: Row-level write locking protects both `Order` and `Product` records against overselling, concurrent confirm-vs-cancel races, and duplicate status transitions or stock restoration.
 - **Deadlock Risk Mitigation**: Deterministic, ascending numerical product ID lock acquisition during both order placement and cancellation reduces deadlock risk among transactions locking overlapping product rows in a consistent order.
 - **Database Isolation**: Dedicated MySQL schemas for development (`orderflow`) and automated testing (`orderflow_test`), preventing test suite cleanups from affecting development data.
-- **Automated Test Suite**: 85 passing tests (0 failures, 0 errors, 0 skipped) across unit, web slice, repository, and MySQL integration layers in the latest reported complete Maven test run.
+- **Automated Test Suite**: 116 passing tests (0 failures, 0 errors, 0 skipped) across unit, WebMvc slice, repository, MySQL integration, and application-context tests as the latest verified test result.
 
 ---
 
@@ -91,9 +91,9 @@ Key engineering highlights include:
 | **Testing Harness** | **JUnit 5, Mockito & MockMvc** | Managed by Spring Boot BOM | Unit testing, mock verification, and web-layer slice testing |
 | **API Testing** | **Postman** | Latest | Manual endpoint verification and exploratory API testing |
 | **Security (Planned)** | **Spring Security & JWT** | Managed by Spring Boot BOM | User authentication, token authorization, and RBAC |
-| **Caching (Planned)** | **Redis** | 7.x | High-throughput distributed caching and rate limiting |
-| **DevOps (Planned)** | **Docker & Docker Compose** | Multi-container setup | Containerized runtime environments |
-| **Messaging (Future)** | **Apache Kafka** | Distributed Streaming | Asynchronous order event publishing and event-driven architecture |
+| **DevOps (Planned)** | **Docker & Docker Compose** | Multi-container setup | Containerized runtime environments (planned first) |
+| **Caching (Planned)** | **Redis** | 7.x | High-throughput distributed caching and rate limiting (planned second) |
+| **Messaging (Future)** | **Apache Kafka** | Distributed Streaming | Asynchronous order event publishing and event-driven architecture (planned third) |
 
 ---
 
@@ -152,39 +152,39 @@ OrderFlow follows a classic, robust **Layered Architecture**. Each layer maintai
    - Returns appropriate HTTP status codes (`200 OK`, `201 Created`, `204 No Content`, `400 Bad Request`, `404 Not Found`).
 
 2. **Service Layer (`com.orderflow.orderflow.service`)**:
-   - Houses domain business logic, validations, and state transitions (`placeOrder`, `getOrderById`, `cancelOrder`).
-   - Manages transactional boundaries using Spring's `@Transactional`.
-   - Enforces inventory checks (`stockQuantity >= requestedQuantity`), product active status checks (`Boolean.TRUE.equals(product.getActive())`), and `PENDING`-only order cancellation rules.
-   - Sorts product IDs in ascending numerical order before acquiring pessimistic locks during both placement and cancellation to minimize deadlock risk.
-   - Calculates line item subtotals and overall order totals using immutable `BigDecimal` arithmetic, and restores item quantities atomically when an order is cancelled.
+   - Houses domain business logic, validations, and state transitions (`placeOrder`, `getOrders`, `getOrderById`, `confirmOrder`, `completeOrder`, `cancelOrder`).
+   - Manages transactional boundaries using Spring's `@Transactional` (and `@Transactional(readOnly = true)` for read queries).
+   - Enforces inventory checks (`stockQuantity >= requestedQuantity`), product active status checks (`Boolean.TRUE.equals(product.getActive())`), and strict order lifecycle transition rules (`PENDING → CONFIRMED`, `CONFIRMED → COMPLETED`, `PENDING → CANCELLED`).
+   - Acquires pessimistic write locks on `Order` rows before checking state transitions, and sorts product IDs in ascending numerical order before locking `Product` rows during placement and cancellation.
+   - Calculates line item subtotals and overall order totals using immutable `BigDecimal` arithmetic, restores item quantities atomically on cancellation, and leaves product stock untouched during confirmation and completion.
 
 3. **Repository Layer (`com.orderflow.orderflow.repository`)**:
    - Spring Data JPA interfaces extending `JpaRepository<T, ID>`.
    - Encapsulates database queries, custom JPQL queries, and database-level lock acquisition.
    - `ProductRepository`: Provides `findByIdWithPessimisticLock(Long id)` using `@Lock(LockModeType.PESSIMISTIC_WRITE)`.
-   - `OrderRepository`: Provides `findByIdWithItems(Long id)` using `LEFT JOIN FETCH` to eagerly load order items and associated product metadata in a single query, and `findByIdWithPessimisticLock(Long id)` using `@Lock(LockModeType.PESSIMISTIC_WRITE)` to serialize concurrent order state updates.
+   - `OrderRepository`: Provides `findByStatus(OrderStatus, Pageable)` for database-level pagination, `findByIdWithItems(Long id)` and `findAllByIdInWithItems(List<Long> ids)` using `LEFT JOIN FETCH` to eagerly load order items and product metadata, and `findByIdWithPessimisticLock(Long id)` using `@Lock(LockModeType.PESSIMISTIC_WRITE)` to serialize concurrent order state updates.
 
 4. **Model / Entity Layer (`com.orderflow.orderflow.model`)**:
    - JPA entities (`Product`, `Order`, `OrderItem`, `OrderStatus`) mapping directly to relational database tables.
    - Manages relationship mappings (`@OneToMany`, `@ManyToOne`) with helper synchronization method (`order.addOrderItem()`) to maintain bidirectional referential integrity in memory.
 
 5. **DTO Layer (`com.orderflow.orderflow.dto`)**:
-   - Defines strict client-facing contracts (`ProductRequest`, `ProductResponse`, `OrderRequest`, `OrderItemRequest`, `OrderResponse`, `OrderItemResponse`, `ErrorResponse`).
+   - Defines strict client-facing contracts (`ProductRequest`, `ProductResponse`, `OrderRequest`, `OrderItemRequest`, `OrderResponse`, `OrderItemResponse`, `PagedResponse<T>`, `ErrorResponse`).
    - Insulates internal database schemas from external API consumers, shielding against over-posting and mass-assignment vulnerabilities.
 
 6. **Exception Handling Layer (`com.orderflow.orderflow.exception`)**:
-   - Centralized `@RestControllerAdvice` (`GlobalExceptionHandler`) intercepting domain exceptions (`ProductNotFoundException`, `InactiveProductException`, `InsufficientStockException`, `OrderNotFoundException`, `InvalidOrderStatusException`) and validation errors.
+   - Centralized `@RestControllerAdvice` (`GlobalExceptionHandler`) intercepting domain exceptions (`ProductNotFoundException`, `InactiveProductException`, `InsufficientStockException`, `OrderNotFoundException`, `InvalidOrderStatusException`), argument/type errors (`IllegalArgumentException`, `MethodArgumentTypeMismatchException`), and validation errors.
    - Translates exceptions into standardized, client-friendly `ErrorResponse` payloads with uniform HTTP status codes (`400 Bad Request`, `404 Not Found`).
 
 ### Component Responsibilities
 
 | Component | Responsibility | Examples |
 | :--- | :--- | :--- |
-| **Controller** | HTTP routing, request parsing, payload validation, DTO transformation | `ProductController`, `OrderController` |
-| **Service** | Business rules, transactions, stock deduction/restoration, concurrency control, pricing | `ProductService`, `OrderService` |
-| **Repository** | Data access, CRUD operations, pessimistic row locks, eager fetch queries | `ProductRepository`, `OrderRepository` |
+| **Controller** | HTTP routing, request parsing, pagination binding, validation, DTO transformation | `ProductController`, `OrderController` |
+| **Service** | Business rules, transactions, stock deduction/restoration, status transitions, concurrency control | `ProductService`, `OrderService` |
+| **Repository** | Data access, pagination queries, pessimistic row locks, eager fetch queries | `ProductRepository`, `OrderRepository` |
 | **Entity** | Relational state representation, relationship mapping, domain state | `Product`, `Order`, `OrderItem`, `OrderStatus` |
-| **DTO** | Public contract definition, boundary validation, entity protection | `ProductRequest`, `OrderRequest`, `OrderResponse` |
+| **DTO** | Public contract definition, paginated envelope, boundary validation, entity protection | `ProductRequest`, `OrderRequest`, `OrderResponse`, `PagedResponse` |
 
 ### Mermaid Architecture Diagram
 
@@ -194,17 +194,17 @@ flowchart TD
     Client -->|HTTP / JSON| OC["OrderController\n(/api/v1/orders)"]
     
     PC -->|ProductRequest DTO| PS["ProductService"]
-    OC -->|OrderRequest DTO / Order ID| OS["OrderService"]
+    OC -->|OrderRequest / Pageable / Order ID| OS["OrderService"]
     
     subgraph ServiceLayer["Service Layer (Business Logic & Transactions)"]
         PS
         OS
     end
     
-    subgraph TransactionBoundary["@Transactional Order Placement & Cancellation"]
+    subgraph TransactionBoundary["@Transactional Order Placement & Lifecycle Transitions"]
         OS -->|"Placement: Lock Products (ASC IDs) & Deduct Stock"| PR["ProductRepository"]
-        OS -->|"Cancellation: Lock Order (SELECT ... FOR UPDATE) & Validate PENDING"| OR["OrderRepository"]
-        OS -->|"Cancellation: Lock Products (ASC IDs) & Restore Stock"| PR
+        OS -->|"Confirm / Complete / Cancel: Lock Order (SELECT ... FOR UPDATE) & Validate Status"| OR["OrderRepository"]
+        OS -->|"Cancel Only: Lock Products (ASC IDs) & Restore Stock"| PR
         OS -->|"Persist Order & Status Transition"| OR
     end
     
@@ -231,18 +231,18 @@ flowchart TD
 
 ### 1. ACID Transactions & Rollback Behavior
 
-Order placement and cancellation require updating multiple records atomically: adjusting product inventories, managing line items, and recording order state.
+Order placement and lifecycle transitions require atomic updates across database records: adjusting product inventories, managing line items, and recording order state changes.
 
-Both `OrderService.placeOrder(OrderRequest)` and `OrderService.cancelOrder(Long)` are annotated with `@Transactional`. This ensures **atomicity**, **consistency**, **isolation**, and **durability**:
+`OrderService.placeOrder(OrderRequest)`, `OrderService.confirmOrder(Long)`, `OrderService.completeOrder(Long)`, and `OrderService.cancelOrder(Long)` are annotated with `@Transactional` (while read operations `getOrders` and `getOrderById` use `@Transactional(readOnly = true)`). This ensures **atomicity**, **consistency**, **isolation**, and **durability**:
 - During order placement, if any requested product is missing, inactive, or has insufficient inventory, a domain exception is thrown (`ProductNotFoundException`, `InactiveProductException`, or `InsufficientStockException`).
-- During order cancellation, if the order is missing (`OrderNotFoundException`), is not in `PENDING` status (`InvalidOrderStatusException`), or any referenced product cannot be loaded (`ProductNotFoundException`), the active transaction immediately marks for rollback.
+- During order lifecycle transitions (`confirmOrder`, `completeOrder`, `cancelOrder`), if the order is missing (`OrderNotFoundException`), is not in the required source status (`InvalidOrderStatusException`), or any referenced product cannot be loaded during cancellation (`ProductNotFoundException`), the active transaction immediately marks for rollback.
 - Any stock deductions, stock restorations, or entity updates executed prior to the failure within that transaction are fully rolled back by the MySQL database engine.
 - Transactional rollback prevents partial order and inventory updates when a failure occurs within the managed transaction.
 
 ### 2. Pessimistic Locking & Deadlock Reduction
 
 #### Pessimistic Row Locking (`SELECT ... FOR UPDATE`)
-In concurrent e-commerce systems, multiple clients may attempt to purchase the final available units of an item simultaneously or submit concurrent cancellation requests for the same order. Reading stock or order status without locks introduces race conditions where two threads observe available stock or `PENDING` status simultaneously—resulting in negative inventory (overselling) or duplicate stock restoration.
+In concurrent e-commerce systems, multiple clients may attempt to purchase the final available units of an item simultaneously or submit competing status transition requests (such as concurrent confirm vs. cancel, duplicate confirmations, or duplicate cancellations) for the same order. Reading stock or order status without locks introduces race conditions where two threads observe available stock or the old status simultaneously—resulting in overselling, conflicting state transitions, or duplicate stock restoration.
 
 OrderFlow employs **Pessimistic Write Locking** via Spring Data JPA on both `Product` and `Order` records:
 ```java
@@ -256,7 +256,7 @@ Optional<Product> findByIdWithPessimisticLock(@Param("id") Long id);
 @Query("SELECT o FROM Order o WHERE o.id = :id")
 Optional<Order> findByIdWithPessimisticLock(@Param("id") Long id);
 ```
-In MySQL with the InnoDB storage engine, these translate to exclusive `SELECT ... FOR UPDATE` row locks. When Transaction A locks an order or product row, Transaction B attempting to modify or cancel the same row must wait until Transaction A commits or rolls back—preventing overselling during placement and ensuring repeated or concurrent cancellation requests cannot restore inventory twice.
+In MySQL with the InnoDB storage engine, these translate to exclusive `SELECT ... FOR UPDATE` row locks. When Transaction A locks an order or product row, Transaction B attempting to transition or modify the same row must wait until Transaction A commits or rolls back—preventing overselling during placement and ensuring concurrent confirm/complete/cancel requests are serialized safely.
 
 #### Deadlock Risk Reduction via Ascending Lock Acquisition
 When multi-product orders involve overlapping items, concurrent transactions (such as two concurrent placements, or a concurrent placement and cancellation) locking items in different sequences can encounter a **deadlock** (circular wait):
@@ -313,16 +313,30 @@ To preserve historical accuracy and audit integrity:
 - Subtotals (`unit_price * quantity`) and order total amounts are computed using immutable `BigDecimal` arithmetic and permanently persisted.
 - Client-supplied prices or subtotals are completely ignored.
 
-### 6. Order Lifecycle & Cancellation Workflow
+### 6. Order Status Lifecycle, Transitions & Cancellation
 
-OrderFlow defines `OrderStatus` values `PENDING`, `CONFIRMED`, `CANCELLED`, and `COMPLETED`. Newly placed orders start in `PENDING` status and can be cancelled through `POST /api/v1/orders/{id}/cancel` (`OrderService.cancelOrder(Long id)`).
+OrderFlow defines `OrderStatus` values `PENDING`, `CONFIRMED`, `CANCELLED`, and `COMPLETED`. Newly placed orders start in `PENDING` status and follow a strict directed state machine enforced through separate action endpoints (with no generic arbitrary status-update endpoint):
 
-The cancellation workflow enforces strict consistency and concurrency guarantees inside a single `@Transactional` boundary:
-1. **Input & Lock Acquisition**: Validates that the order ID is positive, then acquires a `PESSIMISTIC_WRITE` lock on the `Order` row via `OrderRepository.findByIdWithPessimisticLock(id)`. Missing orders throw `OrderNotFoundException` (**HTTP 404**).
-2. **Lifecycle Status Check**: Verifies `order.getStatus() == OrderStatus.PENDING`. Orders in any non-`PENDING` state (including already `CANCELLED`, `CONFIRMED`, or `COMPLETED`) throw `InvalidOrderStatusException` (**HTTP 400**), preventing repeated cancellations and duplicate stock restoration.
-3. **Eager Line-Item Retrieval & Aggregation**: Loads order items and associated products via `OrderRepository.findByIdWithItems(id)` to avoid lazy-loading errors, and aggregates quantities per product ID.
-4. **Ordered Product Locking & Stock Restoration**: Sorts product IDs in ascending order, acquires `PESSIMISTIC_WRITE` locks on each `Product` row via `ProductRepository.findByIdWithPessimisticLock(id)`, and adds back the recorded `OrderItem` quantities.
-5. **Status Transition**: Updates the order status to `CANCELLED` only after stock restoration succeeds and persists the updated order. If any step fails, the entire transaction rolls back cleanly.
+```text
+          PATCH /confirm
+PENDING ──────────────────▶ CONFIRMED ──────────────────▶ COMPLETED
+   │                                   PATCH /complete
+   │ POST /cancel
+   ▼
+CANCELLED
+```
+
+| Transition | Endpoint & Method | Stock Behavior | Concurrency & Locking |
+| :--- | :--- | :--- | :--- |
+| **`PENDING → CONFIRMED`** | `PATCH /api/v1/orders/{id}/confirm` | No stock modification | `@Transactional` + `PESSIMISTIC_WRITE` lock on `Order` row before status check |
+| **`CONFIRMED → COMPLETED`** | `PATCH /api/v1/orders/{id}/complete` | No stock modification | `@Transactional` + `PESSIMISTIC_WRITE` lock on `Order` row before status check |
+| **`PENDING → CANCELLED`** | `POST /api/v1/orders/{id}/cancel` | Restores item quantities in `Product` rows | `@Transactional` + `PESSIMISTIC_WRITE` lock on `Order` row, then ascending `Product` row locks |
+
+Key lifecycle guarantees in `OrderService`:
+1. **Input & Pessimistic Order Lock**: `confirmOrder(Long id)`, `completeOrder(Long id)`, and `cancelOrder(Long id)` first validate that `id` is positive (`IllegalArgumentException`, **HTTP 400**), then acquire a `PESSIMISTIC_WRITE` lock on the `Order` row via `OrderRepository.findByIdWithPessimisticLock(id)` (`OrderNotFoundException`, **HTTP 404** if missing).
+2. **Strict Source-Status Validation**: Each action validates the expected source status after locking the row—throwing `InvalidOrderStatusException` (**HTTP 400**) for any invalid transition (such as cancelling a `CONFIRMED` or `COMPLETED` order, completing a `PENDING` order directly, or repeating confirmation/completion/cancellation).
+3. **Concurrency Race Protection**: Because concurrent calls (such as simultaneous `confirmOrder` and `cancelOrder` on a `PENDING` order, or duplicate `completeOrder` calls) serialize on the `Order` row lock, only the first transaction commits its transition and competing requests immediately fail with `InvalidOrderStatusException`.
+4. **Eager Hydration & Stock Restoration Rules**: Items and products are hydrated via `OrderRepository.findByIdWithItems(id)` inside the active transaction before mapping `OrderResponse`. Only `cancelOrder` locks `Product` rows in ascending ID order and restores aggregated `OrderItem` quantities prior to saving `CANCELLED`; `confirmOrder` and `completeOrder` never modify product inventory.
 
 ---
 
@@ -471,11 +485,14 @@ erDiagram
 
 ### Order Management Endpoints
 
-| Verb | Path | Description | Response Codes |
+| Verb | Path | Purpose & Status Transition | Response Codes |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/orders` | Place a new transactional order | `201 Created`, `400 Bad Request`, `404 Not Found` |
-| `GET` | `/api/v1/orders/{id}` | Retrieve order details by ID | `200 OK`, `404 Not Found` |
-| `POST` | `/api/v1/orders/{id}/cancel` | Cancel a `PENDING` order and restore product stock | `200 OK`, `400 Bad Request`, `404 Not Found` |
+| `POST` | `/api/v1/orders` | Place a new transactional order (`→ PENDING`, deducts stock) | `201 Created`, `400 Bad Request`, `404 Not Found` |
+| `GET` | `/api/v1/orders` | List orders with Spring Data `Pageable` pagination and optional `?status=` filter | `200 OK`, `400 Bad Request` |
+| `GET` | `/api/v1/orders/{id}` | Retrieve single order details and line items by ID | `200 OK`, `404 Not Found` |
+| `PATCH` | `/api/v1/orders/{id}/confirm` | Confirm a pending order (`PENDING → CONFIRMED`, no stock change) | `200 OK`, `400 Bad Request`, `404 Not Found` |
+| `PATCH` | `/api/v1/orders/{id}/complete` | Complete a confirmed order (`CONFIRMED → COMPLETED`, no stock change) | `200 OK`, `400 Bad Request`, `404 Not Found` |
+| `POST` | `/api/v1/orders/{id}/cancel` | Cancel a pending order (`PENDING → CANCELLED`, restores product stock) | `200 OK`, `400 Bad Request`, `404 Not Found` |
 
 ---
 
@@ -575,7 +592,39 @@ erDiagram
 > [!NOTE]
 > Upon placement, inventory for Product 1 is automatically decremented by 2, and Product 2 is decremented by 1 within the same transaction.
 
-#### 4. Get Order by ID
+#### 4. List Orders (Paginated & Optional Status Filter)
+- **Endpoint**: `GET /api/v1/orders?status=PENDING&page=0&size=10&sort=createdAt,desc`
+- **Response** (`200 OK`):
+```json
+{
+  "content": [
+    {
+      "id": 101,
+      "totalAmount": 229.98,
+      "status": "PENDING",
+      "createdAt": "2026-11-22T20:30:00",
+      "items": [
+        {
+          "id": 201,
+          "productId": 1,
+          "productName": "Wireless Mechanical Keyboard",
+          "quantity": 2,
+          "unitPrice": 89.99,
+          "subtotal": 179.98
+        }
+      ]
+    }
+  ],
+  "page": 0,
+  "size": 10,
+  "totalElements": 1,
+  "totalPages": 1,
+  "first": true,
+  "last": true
+}
+```
+
+#### 5. Get Order by ID
 - **Endpoint**: `GET /api/v1/orders/101`
 - **Response** (`200 OK`):
 ```json
@@ -605,7 +654,69 @@ erDiagram
 }
 ```
 
-#### 5. Cancel Order (Successful Cancellation)
+#### 6. Confirm Order (`PENDING → CONFIRMED`)
+- **Endpoint**: `PATCH /api/v1/orders/101/confirm`
+- **Response** (`200 OK`):
+```json
+{
+  "id": 101,
+  "totalAmount": 229.98,
+  "status": "CONFIRMED",
+  "createdAt": "2026-11-22T20:30:00",
+  "items": [
+    {
+      "id": 201,
+      "productId": 1,
+      "productName": "Wireless Mechanical Keyboard",
+      "quantity": 2,
+      "unitPrice": 89.99,
+      "subtotal": 179.98
+    },
+    {
+      "id": 202,
+      "productId": 2,
+      "productName": "USB-C Multiport Hub",
+      "quantity": 1,
+      "unitPrice": 50.00,
+      "subtotal": 50.00
+    }
+  ]
+}
+```
+
+#### 7. Complete Order (`CONFIRMED → COMPLETED`)
+- **Endpoint**: `PATCH /api/v1/orders/101/complete`
+- **Response** (`200 OK`):
+```json
+{
+  "id": 101,
+  "totalAmount": 229.98,
+  "status": "COMPLETED",
+  "createdAt": "2026-11-22T20:30:00",
+  "items": [
+    {
+      "id": 201,
+      "productId": 1,
+      "productName": "Wireless Mechanical Keyboard",
+      "quantity": 2,
+      "unitPrice": 89.99,
+      "subtotal": 179.98
+    },
+    {
+      "id": 202,
+      "productId": 2,
+      "productName": "USB-C Multiport Hub",
+      "quantity": 1,
+      "unitPrice": 50.00,
+      "subtotal": 50.00
+    }
+  ]
+}
+```
+> [!NOTE]
+> `confirm` (`PENDING → CONFIRMED`) and `complete` (`CONFIRMED → COMPLETED`) do not modify product stock.
+
+#### 8. Cancel Order (`PENDING → CANCELLED`)
 - **Endpoint**: `POST /api/v1/orders/101/cancel`
 - **Response** (`200 OK`):
 ```json
@@ -637,7 +748,7 @@ erDiagram
 > [!NOTE]
 > Only orders in `PENDING` status can be cancelled. Upon cancellation, inventory for Product 1 is restored by 2 units and Product 2 by 1 unit within the same transaction before the order status transitions to `CANCELLED`.
 
-#### 6. Validation Failure Handling
+#### 9. Validation Failure Handling
 - **Endpoint**: `POST /api/v1/orders`
 - **Request Body**:
 ```json
@@ -662,7 +773,7 @@ erDiagram
 }
 ```
 
-#### 7. Business Rule Violations
+#### 10. Business Rule Violations
 - **Insufficient Stock** (`400 Bad Request`):
 ```json
 {
@@ -718,38 +829,42 @@ erDiagram
 
 ## Automated Testing & Verification
 
-Automated testing is integral to the development of OrderFlow. The test suite combines unit tests, web-layer slice tests, and full database integration tests against MySQL. 
+Automated testing is integral to the development of OrderFlow. The test suite is organized into five distinct verification layers: **unit tests**, **WebMvc slice tests**, **repository tests**, **MySQL integration tests**, and **application-context tests**.
 
-### Test Suite Breakdown (Latest Reported Result: 85 Passing Tests)
+### Test Suite Breakdown (Latest Verified Result: 116 Passing Tests)
 
-| Test Class | Category / Scope | Tests Run | Failures | Errors | Skipped | Result |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`OrderControllerTest`** | Web slice tests (`@WebMvcTest`, `MockMvc` for POST, GET & cancel orders) | **14** | 0 | 0 | 0 | PASSED |
-| **`ProductControllerTest`** | Web slice tests (`@WebMvcTest`, `MockMvc` for product CRUD & active flag) | **11** | 0 | 0 | 0 | PASSED |
-| **`GlobalExceptionHandlerTest`** | Central exception advice mapping & HTTP status verification | **6** | 0 | 0 | 0 | PASSED |
-| **`OrderDtoTest`** | DTO constraint validation & encapsulation tests | **7** | 0 | 0 | 0 | PASSED |
-| **`OrderRepositoryTest`** | Spring Data JPA repository tests (save, cascade, `findByStatus`, order lock) | **3** | 0 | 0 | 0 | PASSED |
-| **`OrderServiceIntegrationTest`** | Full DB integration tests (placement, cancellation, rollback, concurrency) | **8** | 0 | 0 | 0 | PASSED |
-| **`OrderServiceTest`** | Unit tests for order placement, cancellation, calculations & lock ordering | **22** | 0 | 0 | 0 | PASSED |
-| **`ProductServiceTest`** | Unit tests for product business logic & active status updates | **13** | 0 | 0 | 0 | PASSED |
-| **`OrderflowApplicationTests`** | Spring Boot application context load verification | **1** | 0 | 0 | 0 | PASSED |
-| **Total** | | **85** | **0** | **0** | **0** | **BUILD SUCCESS** |
+| Test Class | Category | Scope | Tests Run | Failures | Errors | Skipped | Result |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`OrderServiceTest`** | Unit Test | Placement, listing, status transitions, cancellation & lock ordering (Mockito) | **34** | 0 | 0 | 0 | PASSED |
+| **`ProductServiceTest`** | Unit Test | Product business logic & active status updates (Mockito) | **13** | 0 | 0 | 0 | PASSED |
+| **`OrderDtoTest`** | Unit Test | DTO Bean Validation constraints, encapsulation & `PagedResponse` mapping | **8** | 0 | 0 | 0 | PASSED |
+| **`GlobalExceptionHandlerTest`** | Unit Test | Central `@RestControllerAdvice` exception mapping & HTTP status codes | **7** | 0 | 0 | 0 | PASSED |
+| **`OrderControllerTest`** | WebMvc Slice Test | `@WebMvcTest` + `MockMvc` for place, list, get, confirm, complete & cancel | **25** | 0 | 0 | 0 | PASSED |
+| **`ProductControllerTest`** | WebMvc Slice Test | `@WebMvcTest` + `MockMvc` for product CRUD & active flag | **11** | 0 | 0 | 0 | PASSED |
+| **`OrderRepositoryTest`** | Repository Test | Spring Data JPA save, cascade, pagination, `findByStatus`, batch fetch & order lock | **4** | 0 | 0 | 0 | PASSED |
+| **`OrderServiceIntegrationTest`** | MySQL Integration Test | Full MySQL lifecycle transitions, rollback, concurrency & pagination | **13** | 0 | 0 | 0 | PASSED |
+| **`OrderflowApplicationTests`** | Application-Context Test | Spring Boot `ApplicationContext` startup verification | **1** | 0 | 0 | 0 | PASSED |
+| **Total** | | | **116** | **0** | **0** | **0** | **BUILD SUCCESS** |
 
-*Note: Test counts reflect the latest reported complete Maven test execution (`mvn clean test`) rather than a permanent guarantee or code coverage percentage.*
+*Note: Test counts reflect the latest verified complete Maven test execution (`116` tests passed, `0` failures, `0` errors, `0` skipped) rather than a permanent guarantee or code coverage percentage.*
 
 ### Testing Methodologies
 
-1. **Web Layer Slice Testing (`@WebMvcTest`)**:
-   - `OrderControllerTest` and `ProductControllerTest` test REST routing (including `POST /api/v1/orders/{id}/cancel`), request serialization, HTTP status codes (`200`, `201`, `400`, `404`), and Bean Validation constraints in complete isolation by mocking service layer dependencies.
-2. **Unit Testing with Mockito**:
-   - `OrderServiceTest` and `ProductServiceTest` verify business rules, stock deduction and restoration, item aggregation, status validation (`InvalidOrderStatusException`, `OrderNotFoundException`), and error handling.
-   - Uses Mockito's `InOrder` verification to guarantee that product locks are requested in strictly ascending product ID order during both order placement and cancellation.
-3. **Database Integration Testing (`OrderServiceIntegrationTest` & `OrderRepositoryTest`)**:
-   - Executes against the dedicated `orderflow_test` MySQL schema.
-   - **Transaction Rollback**: Orders Item 1 (valid) followed by Item 2 (insufficient stock). Asserts that when Item 2 fails, Item 1's stock deduction is rolled back in MySQL, leaving zero orphaned orders or items.
-   - **Concurrency & Overselling Prevention**: Executes concurrent multi-threaded purchase requests on remaining stock. Verifies that row-level pessimistic locking (`SELECT ... FOR UPDATE`) prevents overselling, fulfilling valid requests and rejecting requests exceeding inventory.
-   - **Order Cancellation & Double-Cancellation Protection**: Verifies database stock restoration on `PENDING` order cancellation, sequential and multi-threaded concurrent cancellation safety (only one cancellation succeeds; subsequent/concurrent attempts fail with `InvalidOrderStatusException` without restoring stock twice), and concurrent placement-vs-cancellation deadlock prevention.
-   - **Eager Fetching & Order Locking**: Verifies `getOrderById()` eagerly retrieves line items and product details via `JOIN FETCH` without throwing `LazyInitializationException`, and `OrderRepository.findByIdWithPessimisticLock()` retrieves orders under transactional pessimistic write lock.
+1. **Unit Tests (62 tests — `OrderServiceTest`, `ProductServiceTest`, `OrderDtoTest`, `GlobalExceptionHandlerTest`)**:
+   - Verify service business rules with Mockito mocks (`OrderServiceTest`, `ProductServiceTest`), DTO Jakarta Bean Validation (`OrderDtoTest`), and `@RestControllerAdvice` error responses (`GlobalExceptionHandlerTest`) without starting a Spring web or database context.
+   - Use Mockito's `InOrder` verification to guarantee that product locks are requested in strictly ascending product ID order during both order placement and cancellation, and verify that `confirmOrder` and `completeOrder` never modify product stock.
+2. **WebMvc Slice Tests (36 tests — `OrderControllerTest`, `ProductControllerTest`)**:
+   - Use `@WebMvcTest` and `MockMvc` to verify REST routing (`POST /api/v1/orders`, `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `PATCH /api/v1/orders/{id}/confirm`, `PATCH /api/v1/orders/{id}/complete`, `POST /api/v1/orders/{id}/cancel`, and `/api/v1/products`), pagination/filter parameter binding, HTTP status codes (`200`, `201`, `204`, `400`, `404`), and request payload validation with mocked services.
+3. **Repository Tests (4 tests — `OrderRepositoryTest`)**:
+   - Verify Spring Data JPA persistence against `orderflow_test`, including order/item cascade saving, paginated `findByStatus(OrderStatus, Pageable)`, batch eager loading (`findAllByIdInWithItems`), and pessimistic write locking (`findByIdWithPessimisticLock`).
+4. **MySQL Integration Tests (13 tests — `OrderServiceIntegrationTest`)**:
+   - Execute end-to-end against the dedicated `orderflow_test` MySQL schema using real InnoDB transactions.
+   - **Transaction Rollback**: Orders Item 1 (valid) followed by Item 2 (insufficient stock), asserting Item 1's stock deduction rolls back with zero orphaned records.
+   - **Lifecycle Transitions & Unchanged Stock**: Verifies persisted `PENDING → CONFIRMED → COMPLETED` transitions with intact line items and unchanged product stock, plus invalid transition rejections (`PENDING → COMPLETED`, `CONFIRMED → CANCELLED`, `CANCELLED → CONFIRMED`, etc.).
+   - **Concurrency & Race Safety**: Runs multi-threaded tests against MySQL for overselling prevention on placement, sequential and concurrent double-cancellation protection, placement-vs-cancellation deadlock prevention, concurrent `confirmOrder` vs `cancelOrder` safety, and concurrent `completeOrder` protection.
+   - **Pagination & Eager Fetching**: Verifies paginated and `OrderStatus`-filtered listing and `getOrderById()` eager loading via `JOIN FETCH` without `LazyInitializationException`.
+5. **Application-Context Test (1 test — `OrderflowApplicationTests`)**:
+   - Verifies that the full Spring Boot `ApplicationContext` (web, JPA repositories, services, and `orderflow_test` datasource wiring) boots cleanly (`contextLoads()`).
 
 ---
 
@@ -774,6 +889,7 @@ orderflow/
 │   │   │       │   ├── OrderItemResponse.java
 │   │   │       │   ├── OrderRequest.java
 │   │   │       │   ├── OrderResponse.java
+│   │   │       │   ├── PagedResponse.java
 │   │   │       │   ├── ProductRequest.java
 │   │   │       │   └── ProductResponse.java
 │   │   │       ├── exception/
@@ -882,7 +998,7 @@ Once started, verify the endpoints:
 
 ### Running Automated Tests
 
-Run the full automated test suite against the isolated `orderflow_test` database (latest reported complete Maven run: 85 passing tests):
+Run the full automated test suite against the isolated `orderflow_test` database (latest verified result: 116 passing tests):
 
 ```powershell
 # Windows PowerShell
@@ -921,7 +1037,9 @@ You can use **Postman** to test the API endpoints interactively:
 3. **Place Orders**: Send a `POST` request to `http://localhost:8081/api/v1/orders` specifying product IDs and quantities.
 4. **Retrieve Order**: Send a `GET` request to `http://localhost:8081/api/v1/orders/{id}` using the ID returned from the order creation response.
 5. **Verify Stock Reduction**: Send a `GET` request to `http://localhost:8081/api/v1/products/{id}` to verify that available inventory decremented accurately.
-6. **Cancel Order & Verify Stock Restoration**: Send a `POST` request to `http://localhost:8081/api/v1/orders/{id}/cancel` for a `PENDING` order, confirm `status` becomes `CANCELLED`, and check `GET /api/v1/products/{id}` to verify stock restoration.
+6. **List Orders with Pagination & Filtering**: Send a `GET` request to `http://localhost:8081/api/v1/orders?status=PENDING&page=0&size=10` to browse paginated orders.
+7. **Confirm or Complete an Order**: Send `PATCH` to `http://localhost:8081/api/v1/orders/{id}/confirm` (`PENDING → CONFIRMED`) followed by `PATCH` to `http://localhost:8081/api/v1/orders/{id}/complete` (`CONFIRMED → COMPLETED`), verifying product stock remains unchanged.
+8. **Cancel a Pending Order & Verify Stock Restoration**: Send a `POST` request to `http://localhost:8081/api/v1/orders/{id}/cancel` for a `PENDING` order, confirm `status` becomes `CANCELLED`, and check `GET /api/v1/products/{id}` to verify stock restoration.
 
 ---
 
@@ -940,10 +1058,13 @@ You can use **Postman** to test the API endpoints interactively:
 | **Phase 7: Concurrency & Lock Management** | Pessimistic write locking (`SELECT ... FOR UPDATE`), ascending lock ordering | **Completed** |
 | **Phase 8: Order REST Controller** | `OrderController` endpoints (`POST /api/v1/orders`, `GET /api/v1/orders/{id}`) | **Completed** |
 | **Phase 9: Automated Testing & Test DB Isolation** | Dedicated `orderflow_test` schema, isolated test configuration | **Completed** |
-| **Phase 10: Order Cancellation** | `POST /api/v1/orders/{id}/cancel`, `PENDING`-only validation, `Order`/`Product` pessimistic locks, transactional stock restoration, 85 passing tests | **Completed** |
-| **Phase 11: Extended Lifecycle & Idempotency** | Order confirmation/completion endpoints, idempotency keys | Planned |
-| **Phase 12: Security & Identity** | Spring Security & JWT authentication (managed by Spring Boot BOM), user ownership of orders | Planned |
-| **Phase 13: Production Readiness & Scale** | Redis caching, Docker containerization, CI/CD pipeline, Kafka event streaming | Future Milestone |
+| **Phase 10: Order Cancellation** | `POST /api/v1/orders/{id}/cancel`, `PENDING`-only validation, `Order`/`Product` pessimistic locks, transactional stock restoration | **Completed** |
+| **Phase 11: Paginated Order Listing & Filtering** | `GET /api/v1/orders` with Spring Data `Pageable`, optional `status` filter, `PagedResponse<T>` | **Completed** |
+| **Phase 12: Order Status Lifecycle Management** | `PATCH /api/v1/orders/{id}/confirm` (`PENDING → CONFIRMED`), `PATCH /api/v1/orders/{id}/complete` (`CONFIRMED → COMPLETED`), pessimistic order locking, 116 verified passing tests | **Completed** |
+| **Phase 13: Idempotency & Security** | Idempotency keys, Spring Security & JWT authentication (managed by Spring Boot BOM), user ownership of orders | Planned |
+| **Phase 14: Containerization & DevOps** | Docker and Docker Compose multi-container setup, CI/CD pipeline | Planned |
+| **Phase 15: Distributed Caching** | Redis caching and performance optimization | Future Milestone |
+| **Phase 16: Event-Driven Messaging** | Apache Kafka event streaming and asynchronous order event publishing | Future Milestone |
 
 ---
 
