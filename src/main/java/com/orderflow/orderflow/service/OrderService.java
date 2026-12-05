@@ -137,26 +137,26 @@ public class OrderService {
     }
 
     @Transactional
+    public OrderResponse confirmOrder(Long id) {
+        return transitionOrderStatus(id, OrderStatus.PENDING, OrderStatus.CONFIRMED, "confirmed");
+    }
+
+    @Transactional
+    public OrderResponse completeOrder(Long id) {
+        return transitionOrderStatus(id, OrderStatus.CONFIRMED, OrderStatus.COMPLETED, "completed");
+    }
+
+    @Transactional
     public OrderResponse cancelOrder(Long id) {
-        if (id == null || id <= 0) {
-            throw new IllegalArgumentException("Order ID must be a positive number");
-        }
+        validatePositiveOrderId(id);
 
-        // 1. Acquire dedicated pessimistic write lock on the Order row
-        Order order = orderRepository.findByIdWithPessimisticLock(id)
-                .orElseThrow(() -> new OrderNotFoundException(id));
+        // 1. Acquire dedicated pessimistic write lock on the Order row and validate PENDING status
+        Order order = lockOrderAndValidateStatus(id, OrderStatus.PENDING, "cancelled");
 
-        // 2. Validate that order status is PENDING
-        if (order.getStatus() != OrderStatus.PENDING) {
-            throw new InvalidOrderStatusException(
-                    "Order with ID " + id + " cannot be cancelled because it is in " + order.getStatus() + " status"
-            );
-        }
-
-        // 3. Retrieve items safely after acquiring the Order lock to avoid lazy-loading issues
+        // 2. Retrieve items safely after acquiring the Order lock to avoid lazy-loading issues
         Order orderWithItems = orderRepository.findByIdWithItems(id).orElse(order);
 
-        // 4. Aggregate quantities per product ID to restore
+        // 3. Aggregate quantities per product ID to restore
         Map<Long, Integer> productQuantities = new HashMap<>();
         if (orderWithItems.getOrderItems() != null) {
             for (OrderItem item : orderWithItems.getOrderItems()) {
@@ -168,7 +168,7 @@ public class OrderService {
             }
         }
 
-        // 5. Acquire pessimistic write lock on products in ascending product ID order and restore stock
+        // 4. Acquire pessimistic write lock on products in ascending product ID order and restore stock
         List<Long> sortedProductIds = productQuantities.keySet().stream()
                 .sorted()
                 .toList();
@@ -183,11 +183,45 @@ public class OrderService {
             productRepository.save(product);
         }
 
-        // 6. Update order status to CANCELLED only after stock restoration succeeds
+        // 5. Update order status to CANCELLED only after stock restoration succeeds
         order.setStatus(OrderStatus.CANCELLED);
         Order savedOrder = orderRepository.save(order);
 
         return mapToOrderResponse(savedOrder);
+    }
+
+    private OrderResponse transitionOrderStatus(
+            Long id,
+            OrderStatus expectedStatus,
+            OrderStatus targetStatus,
+            String actionVerb) {
+        validatePositiveOrderId(id);
+
+        Order order = lockOrderAndValidateStatus(id, expectedStatus, actionVerb);
+        Order orderWithItems = orderRepository.findByIdWithItems(id).orElse(order);
+
+        orderWithItems.setStatus(targetStatus);
+        Order savedOrder = orderRepository.save(orderWithItems);
+
+        return mapToOrderResponse(savedOrder);
+    }
+
+    private void validatePositiveOrderId(Long id) {
+        if (id == null || id <= 0) {
+            throw new IllegalArgumentException("Order ID must be a positive number");
+        }
+    }
+
+    private Order lockOrderAndValidateStatus(Long id, OrderStatus expectedStatus, String actionVerb) {
+        Order order = orderRepository.findByIdWithPessimisticLock(id)
+                .orElseThrow(() -> new OrderNotFoundException(id));
+
+        if (order.getStatus() != expectedStatus) {
+            throw new InvalidOrderStatusException(
+                    "Order with ID " + id + " cannot be " + actionVerb + " because it is in " + order.getStatus() + " status"
+            );
+        }
+        return order;
     }
 
     private void validateOrderRequest(OrderRequest request) {

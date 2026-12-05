@@ -34,6 +34,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -450,5 +451,135 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.messages").isArray());
 
         verify(orderService, never()).getOrders(any(), any());
+    }
+
+    @Test
+    void confirmOrder_shouldReturnOkWhenOrderIsPending() throws Exception {
+        // Arrange
+        OrderItemResponse itemResponse = new OrderItemResponse(
+                1L, 10L, "Gaming Keyboard", 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")
+        );
+        OrderResponse orderResponse = new OrderResponse(
+                100L, new BigDecimal("2400.00"), OrderStatus.CONFIRMED, LocalDateTime.now(), List.of(itemResponse)
+        );
+
+        when(orderService.confirmOrder(100L)).thenReturn(orderResponse);
+
+        // Act & Assert
+        mockMvc.perform(patch("/api/v1/orders/100/confirm"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(100))
+                .andExpect(jsonPath("$.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.totalAmount").value(2400.00))
+                .andExpect(jsonPath("$.items").isArray())
+                .andExpect(jsonPath("$.items[0].productName").value("Gaming Keyboard"));
+
+        verify(orderService).confirmOrder(100L);
+    }
+
+    @Test
+    void confirmOrder_shouldReturnNotFoundWhenOrderDoesNotExist() throws Exception {
+        when(orderService.confirmOrder(999L)).thenThrow(new OrderNotFoundException(999L));
+
+        mockMvc.perform(patch("/api/v1/orders/999/confirm"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Order Not Found"))
+                .andExpect(jsonPath("$.messages[0]").value("Order not found with ID: 999"));
+
+        verify(orderService).confirmOrder(999L);
+    }
+
+    @Test
+    void confirmOrder_shouldReturnBadRequestWhenOrderStatusIsInvalid() throws Exception {
+        when(orderService.confirmOrder(100L))
+                .thenThrow(new InvalidOrderStatusException("Order with ID 100 cannot be confirmed because it is in CANCELLED status"));
+
+        mockMvc.perform(patch("/api/v1/orders/100/confirm"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Invalid Order Status"))
+                .andExpect(jsonPath("$.messages[0]").value("Order with ID 100 cannot be confirmed because it is in CANCELLED status"));
+
+        verify(orderService).confirmOrder(100L);
+    }
+
+    @Test
+    void confirmOrder_shouldReturnBadRequestWhenIdIsInvalid() throws Exception {
+        when(orderService.confirmOrder(-1L))
+                .thenThrow(new IllegalArgumentException("Order ID must be a positive number"));
+
+        mockMvc.perform(patch("/api/v1/orders/-1/confirm"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.messages[0]").value("Order ID must be a positive number"));
+
+        verify(orderService).confirmOrder(-1L);
+    }
+
+    @Test
+    void completeOrder_shouldReturnOkWhenOrderIsConfirmed() throws Exception {
+        // Arrange
+        OrderItemResponse itemResponse = new OrderItemResponse(
+                1L, 10L, "Gaming Keyboard", 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")
+        );
+        OrderResponse orderResponse = new OrderResponse(
+                100L, new BigDecimal("2400.00"), OrderStatus.COMPLETED, LocalDateTime.now(), List.of(itemResponse)
+        );
+
+        when(orderService.completeOrder(100L)).thenReturn(orderResponse);
+
+        // Act & Assert
+        mockMvc.perform(patch("/api/v1/orders/100/complete"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(100))
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.totalAmount").value(2400.00))
+                .andExpect(jsonPath("$.items").isArray())
+                .andExpect(jsonPath("$.items[0].productName").value("Gaming Keyboard"));
+
+        verify(orderService).completeOrder(100L);
+    }
+
+    @Test
+    void completeOrder_shouldReturnNotFoundWhenOrderDoesNotExist() throws Exception {
+        when(orderService.completeOrder(999L)).thenThrow(new OrderNotFoundException(999L));
+
+        mockMvc.perform(patch("/api/v1/orders/999/complete"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Order Not Found"))
+                .andExpect(jsonPath("$.messages[0]").value("Order not found with ID: 999"));
+
+        verify(orderService).completeOrder(999L);
+    }
+
+    @Test
+    void completeOrder_shouldReturnBadRequestWhenOrderStatusIsInvalid() throws Exception {
+        when(orderService.completeOrder(100L))
+                .thenThrow(new InvalidOrderStatusException("Order with ID 100 cannot be completed because it is in PENDING status"));
+
+        mockMvc.perform(patch("/api/v1/orders/100/complete"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Invalid Order Status"))
+                .andExpect(jsonPath("$.messages[0]").value("Order with ID 100 cannot be completed because it is in PENDING status"));
+
+        verify(orderService).completeOrder(100L);
+    }
+
+    @Test
+    void completeOrder_shouldReturnBadRequestWhenIdIsInvalid() throws Exception {
+        when(orderService.completeOrder(-1L))
+                .thenThrow(new IllegalArgumentException("Order ID must be a positive number"));
+
+        mockMvc.perform(patch("/api/v1/orders/-1/complete"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.messages[0]").value("Order ID must be a positive number"));
+
+        verify(orderService).completeOrder(-1L);
     }
 }

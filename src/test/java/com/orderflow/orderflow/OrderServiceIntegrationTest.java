@@ -372,4 +372,167 @@ class OrderServiceIntegrationTest {
         assertEquals(toCancel.getId(), cancelledPage.getContent().get(0).getId());
         assertEquals(OrderStatus.CANCELLED, cancelledPage.getContent().get(0).getStatus());
     }
+
+    @Test
+    void shouldConfirmAndCompleteOrderThroughLifecycleWithoutModifyingStock() {
+        // Arrange: initial stock 10, place order for 3 -> remaining stock 7
+        Product product = productRepository.save(
+                new Product(null, "Ergonomic Chair", "Mesh office chair", new BigDecimal("250.00"), 10, true)
+        );
+        OrderResponse placedOrder = orderService.placeOrder(
+                new OrderRequest(List.of(new OrderItemRequest(product.getId(), 3)))
+        );
+        Long orderId = placedOrder.getId();
+        assertEquals(OrderStatus.PENDING, placedOrder.getStatus());
+        assertEquals(7, productRepository.findById(product.getId()).orElseThrow().getStockQuantity());
+
+        // Act 1: Confirm (PENDING -> CONFIRMED)
+        OrderResponse confirmedOrder = orderService.confirmOrder(orderId);
+        assertEquals(OrderStatus.CONFIRMED, confirmedOrder.getStatus());
+        assertEquals("Ergonomic Chair", confirmedOrder.getItems().get(0).getProductName());
+        assertEquals(OrderStatus.CONFIRMED, orderRepository.findById(orderId).orElseThrow().getStatus());
+        assertEquals(7, productRepository.findById(product.getId()).orElseThrow().getStockQuantity());
+
+        // Act 2: Complete (CONFIRMED -> COMPLETED)
+        OrderResponse completedOrder = orderService.completeOrder(orderId);
+        assertEquals(OrderStatus.COMPLETED, completedOrder.getStatus());
+        assertEquals("Ergonomic Chair", completedOrder.getItems().get(0).getProductName());
+        assertEquals(OrderStatus.COMPLETED, orderRepository.findById(orderId).orElseThrow().getStatus());
+        assertEquals(7, productRepository.findById(product.getId()).orElseThrow().getStockQuantity());
+    }
+
+    @Test
+    void shouldRejectInvalidLifecycleTransitionsInDatabase() {
+        // Arrange: Create two orders
+        Product product = productRepository.save(
+                new Product(null, "Mechanical Switch Set", "Tactile", new BigDecimal("40.00"), 10, true)
+        );
+        Long order1Id = orderService.placeOrder(new OrderRequest(List.of(new OrderItemRequest(product.getId(), 2)))).getId();
+        Long order2Id = orderService.placeOrder(new OrderRequest(List.of(new OrderItemRequest(product.getId(), 2)))).getId();
+        // Remaining stock = 6
+
+        // 1. PENDING order cannot jump directly to COMPLETED
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.completeOrder(order1Id));
+        assertEquals(OrderStatus.PENDING, orderRepository.findById(order1Id).orElseThrow().getStatus());
+
+        // 2. Confirm order1 -> cannot confirm again or cancel once CONFIRMED
+        orderService.confirmOrder(order1Id);
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.confirmOrder(order1Id));
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.cancelOrder(order1Id));
+        assertEquals(6, productRepository.findById(product.getId()).orElseThrow().getStockQuantity());
+
+        // 3. Complete order1 -> cannot cancel, confirm, or complete again once COMPLETED
+        orderService.completeOrder(order1Id);
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.cancelOrder(order1Id));
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.confirmOrder(order1Id));
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.completeOrder(order1Id));
+        assertEquals(6, productRepository.findById(product.getId()).orElseThrow().getStockQuantity());
+
+        // 4. Cancel order2 (stock 6 -> 8) -> cannot confirm or complete CANCELLED order
+        orderService.cancelOrder(order2Id);
+        assertEquals(8, productRepository.findById(product.getId()).orElseThrow().getStockQuantity());
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.confirmOrder(order2Id));
+        assertThrows(InvalidOrderStatusException.class, () -> orderService.completeOrder(order2Id));
+    }
+
+    @Test
+    void shouldHandleConcurrentConfirmAndCancelSafely() throws Exception {
+        // Arrange: initial stock 20, place order for 4 units -> remaining stock 16
+        Product product = productRepository.save(
+                new Product(null, "USB Audio Interface", "2x2 XLR", new BigDecimal("180.00"), 20, true)
+        );
+        Long orderId = orderService.placeOrder(
+                new OrderRequest(List.of(new OrderItemRequest(product.getId(), 4)))
+        ).getId();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        CountDownLatch finishLatch = new CountDownLatch(2);
+
+        List<OrderResponse> successes = Collections.synchronizedList(new ArrayList<>());
+        List<Throwable> exceptions = Collections.synchronizedList(new ArrayList<>());
+
+        executor.submit(() -> {
+            try {
+                startLatch.await();
+                successes.add(orderService.confirmOrder(orderId));
+            } catch (Throwable t) {
+                exceptions.add(t);
+            } finally {
+                finishLatch.countDown();
+            }
+        });
+
+        executor.submit(() -> {
+            try {
+                startLatch.await();
+                successes.add(orderService.cancelOrder(orderId));
+            } catch (Throwable t) {
+                exceptions.add(t);
+            } finally {
+                finishLatch.countDown();
+            }
+        });
+
+        startLatch.countDown();
+        finishLatch.await();
+        executor.shutdown();
+
+        // Assert: Exactly one transition won, the other failed with InvalidOrderStatusException
+        assertEquals(1, successes.size(), "Exactly one concurrent transition should succeed");
+        assertEquals(1, exceptions.size(), "The losing concurrent transition must fail");
+        assertTrue(exceptions.get(0) instanceof InvalidOrderStatusException);
+
+        Order finalOrder = orderRepository.findById(orderId).orElseThrow();
+        int finalStock = productRepository.findById(product.getId()).orElseThrow().getStockQuantity();
+        if (finalOrder.getStatus() == OrderStatus.CONFIRMED) {
+            assertEquals(16, finalStock, "Stock must stay decremented when confirm wins");
+        } else {
+            assertEquals(OrderStatus.CANCELLED, finalOrder.getStatus());
+            assertEquals(20, finalStock, "Stock must be restored when cancel wins");
+        }
+    }
+
+    @Test
+    void shouldHandleConcurrentCompletionsSafely() throws Exception {
+        // Arrange
+        Product product = productRepository.save(
+                new Product(null, "Studio Monitor", "5-inch", new BigDecimal("200.00"), 10, true)
+        );
+        Long orderId = orderService.placeOrder(
+                new OrderRequest(List.of(new OrderItemRequest(product.getId(), 2)))
+        ).getId();
+        orderService.confirmOrder(orderId);
+
+        int threadCount = 3;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        CountDownLatch finishLatch = new CountDownLatch(threadCount);
+
+        List<OrderResponse> successes = Collections.synchronizedList(new ArrayList<>());
+        List<Throwable> exceptions = Collections.synchronizedList(new ArrayList<>());
+
+        for (int i = 0; i < threadCount; i++) {
+            executor.submit(() -> {
+                try {
+                    startLatch.await();
+                    successes.add(orderService.completeOrder(orderId));
+                } catch (Throwable t) {
+                    exceptions.add(t);
+                } finally {
+                    finishLatch.countDown();
+                }
+            });
+        }
+
+        startLatch.countDown();
+        finishLatch.await();
+        executor.shutdown();
+
+        // Assert
+        assertEquals(1, successes.size(), "Exactly one concurrent completeOrder call should succeed");
+        assertEquals(threadCount - 1, exceptions.size());
+        assertTrue(exceptions.stream().allMatch(t -> t instanceof InvalidOrderStatusException));
+        assertEquals(OrderStatus.COMPLETED, orderRepository.findById(orderId).orElseThrow().getStatus());
+    }
 }
