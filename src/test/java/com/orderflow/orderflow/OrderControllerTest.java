@@ -38,8 +38,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.orderflow.orderflow.config.TestCacheConfiguration;
+import org.springframework.context.annotation.Import;
 
 @WebMvcTest(OrderController.class)
+@Import(TestCacheConfiguration.class)
 class OrderControllerTest {
 
     @Autowired

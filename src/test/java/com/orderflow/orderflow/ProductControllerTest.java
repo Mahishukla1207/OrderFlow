@@ -26,10 +26,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import com.orderflow.orderflow.config.TestCacheConfiguration;
+import org.springframework.context.annotation.Import;
 
 import static org.mockito.Mockito.verify;
 
 @WebMvcTest(ProductController.class)
+@Import(TestCacheConfiguration.class)
 class ProductControllerTest {
 
     @Autowired
