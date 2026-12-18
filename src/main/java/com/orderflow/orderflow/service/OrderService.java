@@ -29,20 +29,29 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class OrderService {
 
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
+    private final CacheManager cacheManager;
 
-    public OrderService(OrderRepository orderRepository, ProductRepository productRepository) {
+    public OrderService(
+            OrderRepository orderRepository,
+            ProductRepository productRepository,
+            CacheManager cacheManager) {
         this.orderRepository = orderRepository;
         this.productRepository = productRepository;
+        this.cacheManager = Objects.requireNonNull(cacheManager, "CacheManager must not be null");
     }
 
     @Transactional
@@ -94,6 +103,7 @@ public class OrderService {
 
         order.setTotalAmount(totalAmount);
         Order savedOrder = orderRepository.save(order);
+        evictProductCachesAfterCommit();
 
         return mapToOrderResponse(savedOrder);
     }
@@ -186,6 +196,7 @@ public class OrderService {
         // 5. Update order status to CANCELLED only after stock restoration succeeds
         order.setStatus(OrderStatus.CANCELLED);
         Order savedOrder = orderRepository.save(order);
+        evictProductCachesAfterCommit();
 
         return mapToOrderResponse(savedOrder);
     }
@@ -243,6 +254,29 @@ public class OrderService {
             }
             if (!seenProductIds.add(item.getProductId())) {
                 throw new IllegalArgumentException("Duplicate product ID found in order request: " + item.getProductId());
+            }
+        }
+    }
+
+    private void evictProductCachesAfterCommit() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException(
+                    "Transaction synchronization must be active to schedule post-commit cache eviction"
+            );
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                evictProductCaches();
+            }
+        });
+    }
+
+    private void evictProductCaches() {
+        for (String cacheName : List.of("productById", "productList")) {
+            Cache cache = cacheManager.getCache(cacheName);
+            if (cache != null) {
+                cache.clear();
             }
         }
     }

@@ -20,6 +20,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -27,11 +29,15 @@ import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,8 +46,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -53,8 +61,23 @@ class OrderServiceTest {
     @Mock
     private ProductRepository productRepository;
 
+    @Mock
+    private CacheManager cacheManager;
+
     @InjectMocks
     private OrderService orderService;
+
+    @BeforeEach
+    void setUpTransactionSynchronization() {
+        TransactionSynchronizationManager.initSynchronization();
+    }
+
+    @AfterEach
+    void tearDownTransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
 
     @Test
     void placeOrder_shouldSucceedWithSingleItem() {
@@ -685,5 +708,161 @@ class OrderServiceTest {
         assertThrows(IllegalArgumentException.class, () -> orderService.completeOrder(0L));
         assertThrows(IllegalArgumentException.class, () -> orderService.completeOrder(-5L));
         verify(orderRepository, never()).findByIdWithPessimisticLock(any());
+    }
+
+    @Test
+    void placeOrder_shouldRegisterSynchronizationAndClearProductCachesOnlyAfterCommit() {
+        // Arrange
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 10, true);
+        Cache productByIdCache = mock(Cache.class);
+        Cache productListCache = mock(Cache.class);
+
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> {
+            Order o = invocation.getArgument(0);
+            o.setId(100L);
+            return o;
+        });
+        when(cacheManager.getCache("productById")).thenReturn(productByIdCache);
+        when(cacheManager.getCache("productList")).thenReturn(productListCache);
+
+        OrderRequest request = new OrderRequest(List.of(new OrderItemRequest(1L, 2)));
+
+        // Act
+        orderService.placeOrder(request);
+
+        // Assert - callback registered, caches NOT cleared before commit
+        List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+        assertEquals(1, synchronizations.size());
+        verifyNoInteractions(cacheManager, productByIdCache, productListCache);
+
+        // Simulate commit
+        synchronizations.get(0).afterCommit();
+
+        // Assert - both caches cleared after commit
+        verify(cacheManager).getCache("productById");
+        verify(cacheManager).getCache("productList");
+        verify(productByIdCache).clear();
+        verify(productListCache).clear();
+    }
+
+    @Test
+    void cancelOrder_shouldRegisterSynchronizationAndClearProductCachesOnlyAfterCommit() {
+        // Arrange
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 5, true);
+        Order order = new Order(new BigDecimal("2400.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order.setId(10L);
+        order.addOrderItem(new OrderItem(product, 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")));
+
+        Cache productByIdCache = mock(Cache.class);
+        Cache productListCache = mock(Cache.class);
+
+        when(orderRepository.findByIdWithPessimisticLock(10L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(10L)).thenReturn(Optional.of(order));
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(cacheManager.getCache("productById")).thenReturn(productByIdCache);
+        when(cacheManager.getCache("productList")).thenReturn(productListCache);
+
+        // Act
+        orderService.cancelOrder(10L);
+
+        // Assert - callback registered, caches NOT cleared before commit
+        List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+        assertEquals(1, synchronizations.size());
+        verifyNoInteractions(cacheManager, productByIdCache, productListCache);
+
+        // Simulate commit
+        synchronizations.get(0).afterCommit();
+
+        // Assert - both caches cleared after commit
+        verify(cacheManager).getCache("productById");
+        verify(cacheManager).getCache("productList");
+        verify(productByIdCache).clear();
+        verify(productListCache).clear();
+    }
+
+    @Test
+    void placeOrder_shouldNotClearCachesWhenTransactionRollsBack() {
+        // Arrange
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 10, true);
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> {
+            Order o = invocation.getArgument(0);
+            o.setId(100L);
+            return o;
+        });
+
+        OrderRequest request = new OrderRequest(List.of(new OrderItemRequest(1L, 2)));
+
+        // Act
+        orderService.placeOrder(request);
+        List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+        assertEquals(1, synchronizations.size());
+
+        // Simulate rollback instead of commit
+        synchronizations.get(0).afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        // Assert
+        verifyNoInteractions(cacheManager);
+    }
+
+    @Test
+    void cancelOrder_shouldNotClearCachesWhenTransactionRollsBack() {
+        // Arrange
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 5, true);
+        Order order = new Order(new BigDecimal("2400.00"), OrderStatus.PENDING, LocalDateTime.now());
+        order.setId(10L);
+        order.addOrderItem(new OrderItem(product, 2, new BigDecimal("1200.00"), new BigDecimal("2400.00")));
+
+        when(orderRepository.findByIdWithPessimisticLock(10L)).thenReturn(Optional.of(order));
+        when(orderRepository.findByIdWithItems(10L)).thenReturn(Optional.of(order));
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        // Act
+        orderService.cancelOrder(10L);
+        List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+        assertEquals(1, synchronizations.size());
+
+        // Simulate rollback instead of commit
+        synchronizations.get(0).afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        // Assert
+        verifyNoInteractions(cacheManager);
+    }
+
+    @Test
+    void placeOrder_shouldNotRegisterSynchronizationOrClearCachesWhenExceptionOccurs() {
+        // Arrange
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 1, true);
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+
+        OrderRequest request = new OrderRequest(List.of(new OrderItemRequest(1L, 5)));
+
+        // Act & Assert
+        assertThrows(InsufficientStockException.class, () -> orderService.placeOrder(request));
+        assertTrue(TransactionSynchronizationManager.getSynchronizations().isEmpty());
+        verifyNoInteractions(cacheManager);
+    }
+
+    @Test
+    void placeOrder_shouldThrowIllegalStateExceptionWhenTransactionSynchronizationIsInactive() {
+        // Arrange
+        TransactionSynchronizationManager.clearSynchronization();
+        Product product = new Product(1L, "Laptop", "High end", new BigDecimal("1200.00"), 10, true);
+        when(productRepository.findByIdWithPessimisticLock(1L)).thenReturn(Optional.of(product));
+        when(productRepository.save(any(Product.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        OrderRequest request = new OrderRequest(List.of(new OrderItemRequest(1L, 2)));
+
+        // Act & Assert
+        assertThrows(IllegalStateException.class, () -> orderService.placeOrder(request));
+        verifyNoInteractions(cacheManager);
     }
 }

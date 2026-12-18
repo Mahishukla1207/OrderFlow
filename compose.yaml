@@ -16,6 +16,9 @@ services:
       retries: 10
 
   app:
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: orderflow:1.0
     container_name: orderflow-app
     ports:
